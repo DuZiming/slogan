@@ -33,13 +33,25 @@ fun AppNav() {
             )
         }
         composable(Routes.MOVIES) {
-            // TODO: CategoryScreen
+            com.slogan.tv.app.ui.category.CategoryScreen(
+                title = "电影",
+                onNavigate = { route -> navController.navigate(route) },
+                onBack = { navController.popBackStack() },
+            )
         }
         composable(Routes.SERIES) {
-            // TODO: CategoryScreen
+            com.slogan.tv.app.ui.category.CategoryScreen(
+                title = "剧集",
+                onNavigate = { route -> navController.navigate(route) },
+                onBack = { navController.popBackStack() },
+            )
         }
         composable(Routes.FAVORITES) {
-            // TODO: CategoryScreen
+            com.slogan.tv.app.ui.category.CategoryScreen(
+                title = "收藏",
+                onNavigate = { route -> navController.navigate(route) },
+                onBack = { navController.popBackStack() },
+            )
         }
         composable(Routes.SEARCH) {
             // TODO: SearchScreen
@@ -51,7 +63,11 @@ fun AppNav() {
             // TODO: SettingsScreen
         }
         composable(Routes.DETAIL) { backStackEntry ->
-            // TODO: DetailScreen(entryId = backStackEntry.arguments?.getString("entryId"))
+            com.slogan.tv.app.ui.detail.DetailScreen(
+                entryId = backStackEntry.arguments?.getString("entryId") ?: "",
+                onPlay = { entryId -> navController.navigate(Routes.player(entryId)) },
+                onBack = { navController.popBackStack() },
+            )
         }
         composable(Routes.PLAYER) { backStackEntry ->
             // TODO: PlayerScreen(entryId = backStackEntry.arguments?.getString("entryId"))
