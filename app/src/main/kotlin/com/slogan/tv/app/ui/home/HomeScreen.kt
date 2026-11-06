@@ -95,7 +95,12 @@ fun HomeScreen(
 
             // 内容行
             items(viewModel.rows) { row ->
-                HomeRowItem(title = row.title, items = row.items)
+                com.slogan.tv.app.ui.components.MediaRow(
+                    title = row.title,
+                    items = row.items,
+                    itemTitle = { it },
+                    onItemClick = { /* TODO: navigate to detail */ },
+                )
             }
         }
     }
