@@ -54,13 +54,19 @@ fun AppNav() {
             )
         }
         composable(Routes.SEARCH) {
-            // TODO: SearchScreen
+            com.slogan.tv.app.ui.search.SearchScreen(
+                onNavigate = { route -> navController.navigate(route) },
+            )
         }
         composable(Routes.FILES) {
-            // TODO: FileBrowserScreen
+            com.slogan.tv.app.ui.files.FileBrowserScreen(
+                onNavigate = { route -> navController.navigate(route) },
+            )
         }
         composable(Routes.SETTINGS) {
-            // TODO: SettingsScreen
+            com.slogan.tv.app.ui.settings.SettingsScreen(
+                onNavigate = { route -> navController.navigate(route) },
+            )
         }
         composable(Routes.DETAIL) { backStackEntry ->
             com.slogan.tv.app.ui.detail.DetailScreen(
