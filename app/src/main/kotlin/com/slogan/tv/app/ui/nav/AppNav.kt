@@ -28,7 +28,9 @@ fun AppNav() {
 
     NavHost(navController = navController, startDestination = Routes.HOME) {
         composable(Routes.HOME) {
-            // TODO: HomeScreen
+            com.slogan.tv.app.ui.home.HomeScreen(
+                onNavigate = { route -> navController.navigate(route) },
+            )
         }
         composable(Routes.MOVIES) {
             // TODO: CategoryScreen
