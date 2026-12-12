@@ -88,12 +88,17 @@ fun AppNav() {
             )
         }
         composable(Routes.PLAYER) { backStackEntry ->
-            val url = backStackEntry.arguments?.getString("url")
-                ?: "file:///sdcard/Android/data/com.slogan.tv/files/sample.mp4"
-            com.slogan.tv.app.ui.player.PlayerScreen(
-                playUrl = url,
-                onBack = { navController.popBackStack() },
-            )
+            // 播放页用独立经典 Activity 承载（A55/API28 Compose 内 SurfaceView 黑屏）；
+            // 此 composable 只做跳板：启动后立即返回上一页
+            val url = backStackEntry.arguments?.getString("url") ?: ""
+            val context = androidx.compose.ui.platform.LocalContext.current
+            androidx.compose.runtime.LaunchedEffect(url) {
+                context.startActivity(
+                    android.content.Intent(context, com.slogan.tv.app.PlayerActivity::class.java)
+                        .putExtra(com.slogan.tv.app.PlayerActivity.EXTRA_URL, url),
+                )
+                navController.popBackStack()
+            }
         }
     }
 }

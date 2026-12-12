@@ -103,10 +103,11 @@ class MpvEngine(context: Context) : PlayerEngine {
     }
 
     init {
-        // 渲染裁定（A55 多轮实证）：wid=Surface 全局引用 + vo=gpu，mpv 用自带
-        // android EGL 上下文渲染（vo_mediacodec_embed 只有硬解帧、libmpv+
-        // 外部 EGL 的 shader 在本构建损坏——均不可用）
-        mpv.setOptionString("vo", "gpu")
+        // 渲染裁定（A55 实证，截图哈希去伪后）：唯一出过真实像素的是
+        // vo_mediacodec_embed + wid（02:51 运行）；vo=gpu 走 mpv 自带 android
+        // EGL 上下文也黑屏（多轮验证）。注意 mediacodec_embed 只显示硬解帧
+        // （IMGFMT_MEDIACODEC）——软解格式（如 AV1）无画面，v1 已知限制。
+        mpv.setOptionString("vo", "mediacodec_embed")
         mpv.setOptionString("hwdec", "auto")
         mpv.setOptionString("keep-open", "always")
         mpv.init()
