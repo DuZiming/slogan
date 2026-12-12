@@ -168,6 +168,15 @@ Java_com_slogan_tv_player_core_MpvCore_nativeInit(JNIEnv *env, jobject thiz, jlo
 }
 
 JNIEXPORT void JNICALL
+Java_com_slogan_tv_player_core_MpvCore_nativeRequestLogMessages(JNIEnv *env, jobject thiz, jlong ptr, jstring level) {
+    SloganMpv *s = (SloganMpv *)(intptr_t)ptr;
+    if (!s || !s->mpv || !level) return;
+    const char *lvl = (*env)->GetStringUTFChars(env, level, NULL);
+    mpv_request_log_messages(s->mpv, lvl);
+    (*env)->ReleaseStringUTFChars(env, level, lvl);
+}
+
+JNIEXPORT void JNICALL
 Java_com_slogan_tv_player_core_MpvCore_nativeDestroy(JNIEnv *env, jobject thiz, jlong ptr) {
     SloganMpv *s = (SloganMpv *)(intptr_t)ptr;
     if (!s) return;
@@ -196,9 +205,10 @@ Java_com_slogan_tv_player_core_MpvCore_nativeAttachSurface(
     SloganMpv *s = (SloganMpv *)(intptr_t)ptr;
     if (!s || !s->mpv) return JNI_FALSE;
 
+    /* Phase 1（持锁）：停旧渲染线程 + 清旧资源。
+       attach/detach 由上层（PlaybackSession 单线程调度）串行化。 */
     pthread_mutex_lock(&s->lock);
 
-    /* 清旧 */
     if (s->render_running) {
         s->render_running = 0;
         pthread_cond_signal(&s->wake);
@@ -211,13 +221,25 @@ Java_com_slogan_tv_player_core_MpvCore_nativeAttachSurface(
     if (s->egl_context != EGL_NO_CONTEXT) { eglDestroyContext(s->egl_display, s->egl_context); s->egl_context = EGL_NO_CONTEXT; }
     if (s->window) { ANativeWindow_release(s->window); s->window = NULL; }
 
-    /* 新 Surface */
-    s->window = ANativeWindow_fromSurface(env, surface);
-    if (!s->window) goto fail;
+    pthread_mutex_unlock(&s->lock);
 
-    s->egl_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    if (s->egl_display == EGL_NO_DISPLAY) goto fail;
-    eglInitialize(s->egl_display, NULL, NULL);
+    /* Phase 2（不持锁）：建立新 EGL + mpv 渲染上下文。
+       关键：mpv_render_context_set_update_callback 在注册时会同步触发
+       on_mpv_redraw（若注册时已有 pending update），而 on_mpv_redraw 要拿
+       s->lock——若在此处持锁即自死锁（A55 bugreport 实证）。此阶段渲染线程
+       尚未启动，字段只写局部变量，on_mpv_wakeup/on_mpv_redraw 并发进入也只
+       触碰 frame_pending/wake，安全。 */
+    ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
+    EGLDisplay display = EGL_NO_DISPLAY;
+    EGLContext context = EGL_NO_CONTEXT;
+    EGLSurface egl_surface = EGL_NO_SURFACE;
+    mpv_render_context *render_ctx = NULL;
+
+    if (!window) goto fail;
+
+    display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (display == EGL_NO_DISPLAY) goto fail;
+    eglInitialize(display, NULL, NULL);
 
     const EGLint cfg_attrs[] = {
         EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
@@ -226,17 +248,17 @@ Java_com_slogan_tv_player_core_MpvCore_nativeAttachSurface(
         EGL_NONE
     };
     EGLConfig config; EGLint num = 0;
-    if (!eglChooseConfig(s->egl_display, cfg_attrs, &config, 1, &num) || num < 1) goto fail;
+    if (!eglChooseConfig(display, cfg_attrs, &config, 1, &num) || num < 1) goto fail;
 
     const EGLint ctx_attrs[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-    s->egl_context = eglCreateContext(s->egl_display, config, EGL_NO_CONTEXT, ctx_attrs);
-    if (s->egl_context == EGL_NO_CONTEXT) goto fail;
+    context = eglCreateContext(display, config, EGL_NO_CONTEXT, ctx_attrs);
+    if (context == EGL_NO_CONTEXT) goto fail;
 
-    s->egl_surface = eglCreateWindowSurface(s->egl_display, config, s->window, NULL);
-    if (s->egl_surface == EGL_NO_SURFACE) goto fail;
+    egl_surface = eglCreateWindowSurface(display, config, window, NULL);
+    if (egl_surface == EGL_NO_SURFACE) goto fail;
 
     /* mpv_render_context_create 的 get_proc_address 回调需要 EGL 上下文 current */
-    if (!eglMakeCurrent(s->egl_display, s->egl_surface, s->egl_surface, s->egl_context)) {
+    if (!eglMakeCurrent(display, egl_surface, egl_surface, context)) {
         LOGE("eglMakeCurrent failed: 0x%x", eglGetError());
         goto fail;
     }
@@ -247,29 +269,33 @@ Java_com_slogan_tv_player_core_MpvCore_nativeAttachSurface(
         {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &(mpv_opengl_init_params){gl_get_proc, NULL}},
         {MPV_RENDER_PARAM_INVALID, NULL},
     };
-    if (mpv_render_context_create(&s->render_ctx, s->mpv, params) < 0) {
+    if (mpv_render_context_create(&render_ctx, s->mpv, params) < 0) {
         LOGE("mpv_render_context_create failed");
         goto fail;
     }
-    mpv_render_context_set_update_callback(s->render_ctx, on_mpv_redraw, s);
+    mpv_render_context_set_update_callback(render_ctx, on_mpv_redraw, s);
 
-    /* 启动渲染线程 */
+    /* Phase 3（持锁）：发布新状态 + 启动渲染线程 */
+    pthread_mutex_lock(&s->lock);
+    s->window = window;
+    s->egl_display = display;
+    s->egl_context = context;
+    s->egl_surface = egl_surface;
+    s->render_ctx = render_ctx;
     s->render_running = 1;
     s->frame_pending = 1;
     s->surface_attached = 1;
     pthread_create(&s->render_thread, NULL, render_loop, s);
-
     pthread_mutex_unlock(&s->lock);
     LOGD("attachSurface: EGL+render_ctx OK");
     return JNI_TRUE;
 
 fail:
     LOGE("attachSurface failed");
-    if (s->render_ctx) { mpv_render_context_free(s->render_ctx); s->render_ctx = NULL; }
-    if (s->egl_surface != EGL_NO_SURFACE) { eglDestroySurface(s->egl_display, s->egl_surface); s->egl_surface = EGL_NO_SURFACE; }
-    if (s->egl_context != EGL_NO_CONTEXT) { eglDestroyContext(s->egl_display, s->egl_context); s->egl_context = EGL_NO_CONTEXT; }
-    if (s->window) { ANativeWindow_release(s->window); s->window = NULL; }
-    pthread_mutex_unlock(&s->lock);
+    if (render_ctx) { mpv_render_context_free(render_ctx); }
+    if (egl_surface != EGL_NO_SURFACE) { eglDestroySurface(display, egl_surface); }
+    if (context != EGL_NO_CONTEXT) { eglDestroyContext(display, context); }
+    if (window) { ANativeWindow_release(window); }
     return JNI_FALSE;
 }
 

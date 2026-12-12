@@ -106,6 +106,7 @@ class MpvEngine(context: Context) : PlayerEngine {
         mpv.setOptionString("hwdec", "auto")
         mpv.setOptionString("keep-open", "always")
         mpv.init()
+        mpv.requestLogMessages("v")
         mpv.addEventListener(listener)
         mpv.observeProperty("time-pos", 1)
         mpv.observeProperty("duration", 2)

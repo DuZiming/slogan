@@ -10,6 +10,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A55（Android 9）实测配方：强制窗口背景 → 首帧可绘制 → splash 退出 →
+        // TextureView surface 可创建（DebugPlayerActivity 同款修复）
+        window.setBackgroundDrawableResource(android.R.color.black)
         setContent {
             SloganTheme {
                 AppNav()

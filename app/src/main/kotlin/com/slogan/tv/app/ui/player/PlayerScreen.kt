@@ -18,21 +18,35 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.slogan.tv.app.playback.EngineHandle
+import com.slogan.tv.app.playback.PlaybackSession
+import com.slogan.tv.app.playback.PlaybackStatus
 import com.slogan.tv.app.ui.theme.SloganWhite
 import com.slogan.tv.player.engine.EngineState
 import com.slogan.tv.player.engine.MpvEngine
 import com.slogan.tv.player.engine.PlaybackOptions
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 private const val TAG = "PlayerScreen"
 
+/** MpvEngine → EngineHandle 适配（Surface 的 Any 在这里落回真实类型）。 */
+private fun MpvEngine.asHandle(): EngineHandle = object : EngineHandle {
+    override val state get() = this@asHandle.state
+    override fun attach(surface: Any) = this@asHandle.attach(surface as Surface)
+    override fun detach() = this@asHandle.detach()
+    override fun load(url: String, options: PlaybackOptions) = this@asHandle.load(url, options)
+    override fun play() = this@asHandle.play()
+    override fun pause() = this@asHandle.pause()
+    override fun seekTo(positionMs: Long) = this@asHandle.seekTo(positionMs)
+    override fun release() = this@asHandle.release()
+}
+
 /**
  * 播放页：全屏视频 + OSD 控件（spec §5.6）。
- * 渲染：TextureView（Compose AndroidView 嵌入）。
- * 引擎和 Surface 分别就绪后再连接（消除竞态）。
+ * 渲染：TextureView（Compose AndroidView 嵌入，A55 实测 surface 回调可用）。
+ * 生命周期由 [PlaybackSession] 编排：引擎在 IO 线程懒创建，引擎+Surface 双就绪
+ * 后 attach→resolve→load 各一次；退出即释放（快速进出不泄漏 native 引擎）。
  */
 @SuppressLint("ViewConstructor")
 @Composable
@@ -41,20 +55,48 @@ fun PlayerScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    var engine by remember { mutableStateOf<MpvEngine?>(null) }
-    var availableSurface by remember { mutableStateOf<Surface?>(null) }
-    var engineState by remember { mutableStateOf<EngineState>(EngineState.Idle) }
-    var osdVisible by remember { mutableStateOf(true) }
-    var statusMessage by remember { mutableStateOf("初始化...") }
-    var hasStarted by remember { mutableStateOf(false) }
 
     // SMB 播放辅助（在 LaunchedEffect 之前定义）
     val smbHelper = remember { SmbPlaybackHelper("192.168.1.188", "电影", "admin", "passwd") }
 
+    val session = remember {
+        PlaybackSession(
+            bgDispatcher = Dispatchers.IO,
+            createEngine = { MpvEngine(context).asHandle() },
+            resolveUrl = { path -> smbHelper.resolveToUrl(path) },
+            options = PlaybackOptions(hwdec = true),
+        )
+    }
 
-    // 4. 任意按键显示 OSD
-    LaunchedEffect(Unit) {
-        // TODO: 在 Compose 中拦截遥控器按键
+    var engineState by remember { mutableStateOf<EngineState>(EngineState.Idle) }
+    var osdVisible by remember { mutableStateOf(true) }
+    var statusMessage by remember { mutableStateOf("初始化引擎...") }
+
+    LaunchedEffect(session) {
+        launch {
+            session.status.collect { st ->
+                statusMessage = when (st) {
+                    PlaybackStatus.Idle -> "..."
+                    PlaybackStatus.CreatingEngine -> "初始化引擎..."
+                    PlaybackStatus.WaitingSurface -> "准备画面..."
+                    PlaybackStatus.Starting -> "打开文件..."
+                    PlaybackStatus.Started -> ""
+                    is PlaybackStatus.Error -> "播放失败: ${st.message}"
+                }
+            }
+        }
+        launch {
+            session.engineState.collect { engineState = it }
+        }
+        session.start(playUrl)
+    }
+
+    DisposableEffect(session) {
+        onDispose {
+            Log.d(TAG, "disposing player screen")
+            session.close()
+            smbHelper.stop()
+        }
     }
 
     Box(
@@ -74,13 +116,17 @@ fun PlayerScreen(
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                         override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                             Log.d(TAG, "surface available: ${w}x${h}")
-                            availableSurface = Surface(st)
+                            session.onSurfaceAvailable(Surface(st))
                         }
+
                         override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
+
                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                            availableSurface = null
+                            Log.d(TAG, "surface destroyed")
+                            session.onSurfaceDestroyed()
                             return true
                         }
+
                         override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
                     }
                 }
@@ -93,9 +139,7 @@ fun PlayerScreen(
             PlayerOsd(
                 state = engineState,
                 onPlayPause = {
-                    engine?.let { eng ->
-                        if (eng.state.value is EngineState.Playing) eng.pause() else eng.play()
-                    }
+                    if (engineState is EngineState.Playing) session.pause() else session.play()
                 },
                 onSeek = { deltaMs ->
                     val pos = when (val s = engineState) {
@@ -104,7 +148,7 @@ fun PlayerScreen(
                         is EngineState.Buffering -> s.positionMs
                         else -> 0L
                     }
-                    engine?.seekTo(pos + deltaMs)
+                    session.seekTo(pos + deltaMs)
                 },
                 onBack = onBack,
                 modifier = Modifier.align(Alignment.BottomCenter),

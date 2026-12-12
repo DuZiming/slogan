@@ -28,6 +28,9 @@ class MpvCore private constructor(context: Context) {
 
     fun init(): Boolean = nativeInit(nativePtr)
 
+    /** 订阅 mpv 内核日志（level 如 "v"/"debug"/"warn"），经 logMessage 回调投递。 */
+    fun requestLogMessages(level: String) = nativeRequestLogMessages(nativePtr, level)
+
     fun destroy() = nativeDestroy(nativePtr)
 
     fun attachSurface(surface: Surface): Boolean = nativeAttachSurface(nativePtr, surface)
@@ -120,6 +123,7 @@ class MpvCore private constructor(context: Context) {
     // ---- native 方法 ----
     private external fun nativeCreate(): Long
     private external fun nativeInit(ptr: Long): Boolean
+    private external fun nativeRequestLogMessages(ptr: Long, level: String): Unit
     private external fun nativeDestroy(ptr: Long)
     private external fun nativeAttachSurface(ptr: Long, surface: Surface): Boolean
     private external fun nativeDetachSurface(ptr: Long)

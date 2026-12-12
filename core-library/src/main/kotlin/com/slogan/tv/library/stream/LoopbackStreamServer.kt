@@ -45,12 +45,18 @@ class LoopbackStreamServer {
         return socket.localPort
     }
 
-    /** 注册一个字节源，返回可交给播放器的回环 URL。同 id 重复注册覆盖。 */
+    /** 注册一个字节源，返回可交给播放器的回环 URL。同 id 重复注册覆盖。
+     *  URL 路径按 UTF-8 百分号编码（中文/空格安全，mpv/ffmpeg 客户端兼容）。 */
     fun register(id: String, source: StreamSource): String {
         val port = start()
         synchronized(sources) { sources[id] = source }
-        return "http://127.0.0.1:$port/$id"
+        return "http://127.0.0.1:$port/" + encodePath(id)
     }
+
+    private fun encodePath(id: String): String =
+        id.split('/').joinToString("/") { seg ->
+            java.net.URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
+        }
 
     fun unregister(id: String) {
         synchronized(sources) { sources.remove(id) }
@@ -85,7 +91,10 @@ class LoopbackStreamServer {
             val parts = requestLine.split(" ")
             if (parts.size < 2) return
             val method = parts[0].uppercase()
-            val path = parts[1].removePrefix("/").substringBefore('?')
+            // 客户端（mpv/ffmpeg）对路径百分号编码，查表前先解码
+            val path = runCatching {
+                java.net.URLDecoder.decode(parts[1].removePrefix("/").substringBefore('?'), "UTF-8")
+            }.getOrDefault(parts[1].removePrefix("/").substringBefore('?'))
 
             val headers = HashMap<String, String>()
             while (true) {

@@ -31,6 +31,13 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    testOptions {
+        unitTests {
+            // android.util.Log 在 JVM 单测里返回默认值（PlaybackSession 打点日志）
+            isReturnDefaultValues = true
+        }
+    }
 }
 
 dependencies {
@@ -49,4 +56,7 @@ dependencies {
     implementation(libs.coil.compose)
 
     implementation(libs.smbj)
+
+    testImplementation(kotlin("test"))
+    testImplementation(libs.coroutines.test)
 }

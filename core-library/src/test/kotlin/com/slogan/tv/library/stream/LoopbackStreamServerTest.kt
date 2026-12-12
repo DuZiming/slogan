@@ -108,4 +108,18 @@ class LoopbackStreamServerTest {
         server.stop()
         assertFailsWith<Exception> { conn("m1").responseCode }
     }
+
+    /** A55 实证：mpv/ffmpeg 对含中文与空格的路径按 UTF-8 百分号编码发请求。 */
+    @Test
+    fun `percent-encoded path with cjk and spaces serves registered source`() {
+        val id = "电影/023  第05單元 探陰山 02.mp4"
+        server.register(id, BytesSource(payload))
+
+        val encoded = id.split('/').joinToString("/") { seg ->
+            java.net.URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
+        }
+        val c = conn(encoded)
+        assertEquals(200, c.responseCode)
+        assertTrue(payload.contentEquals(c.inputStream.readBytes()), "应取回全部字节")
+    }
 }
