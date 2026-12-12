@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose) apply true
 }
 
 android {
@@ -18,6 +19,10 @@ android {
         }
     }
 
+    buildFeatures {
+        compose = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -30,7 +35,18 @@ android {
 
 dependencies {
     implementation(project(":player"))
+    implementation(project(":core-library"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.ktx)
-    debugImplementation(libs.smbj)
+    implementation(libs.androidx.activity.compose)
+
+    val composeBom = platform(libs.compose.bom)
+    implementation(composeBom)
+    implementation(libs.compose.ui)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.foundation)
+    implementation(libs.navigation.compose)
+    implementation(libs.coil.compose)
+
+    implementation(libs.smbj)
 }
