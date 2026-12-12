@@ -1,10 +1,8 @@
 package com.slogan.tv.app.ui.player
 
 import android.annotation.SuppressLint
-import android.graphics.SurfaceTexture
 import android.util.Log
 import android.view.Surface
-import android.view.TextureView
 import android.view.ViewGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -17,6 +15,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.viewinterop.AndroidView
 import com.slogan.tv.app.playback.EngineHandle
 import com.slogan.tv.app.playback.PlaybackSession
@@ -44,7 +44,7 @@ private fun MpvEngine.asHandle(): EngineHandle = object : EngineHandle {
 
 /**
  * 播放页：全屏视频 + OSD 控件（spec §5.6）。
- * 渲染：TextureView（Compose AndroidView 嵌入，A55 实测 surface 回调可用）。
+ * 渲染：SurfaceView（wid+vo=gpu，A55 实证出画）。
  * 生命周期由 [PlaybackSession] 编排：引擎在 IO 线程懒创建，引擎+Surface 双就绪
  * 后 attach→resolve→load 各一次；退出即释放（快速进出不泄漏 native 引擎）。
  */
@@ -70,7 +70,19 @@ fun PlayerScreen(
 
     var engineState by remember { mutableStateOf<EngineState>(EngineState.Idle) }
     var osdVisible by remember { mutableStateOf(true) }
+    var osdShowTick by remember { mutableStateOf(0) }
     var statusMessage by remember { mutableStateOf("初始化引擎...") }
+
+    // 返回键语义：播放 → 上级（spec §5.6 / 全局约束）
+    androidx.activity.compose.BackHandler { onBack() }
+
+    // 任意按键唤出 OSD；5 秒无操作自动隐藏（每次按键重置计时）
+    LaunchedEffect(osdVisible, osdShowTick) {
+        if (osdVisible) {
+            kotlinx.coroutines.delay(5_000)
+            osdVisible = false
+        }
+    }
 
     LaunchedEffect(session) {
         launch {
@@ -102,33 +114,49 @@ fun PlayerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            // 注意：不画背景——SurfaceView 在窗口内容层之下，任何不透明背景都会盖住视频
+            // （窗口黑底已由 MainActivity setBackgroundDrawableResource 保证）
+            // 任意按键唤出/保活 OSD（OSD 可见时不消费，方向键照常导航按钮）
+            .onPreviewKeyEvent { e ->
+                if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
+                    if (!osdVisible) {
+                        osdVisible = true
+                    } else {
+                        osdShowTick++
+                    }
+                }
+                false
+            },
     ) {
-        // 视频渲染层：TextureView
+        // 视频渲染层：SurfaceView（A55 实证：wid+vo=gpu 在 SurfaceView 出画，
+        // TextureView 上 mpv 的 EGL 呈黑屏；Compose 里回调可用依赖 MainActivity
+        // 的窗口背景修复）
         AndroidView(
             factory = { ctx ->
-                Log.d(TAG, "creating TextureView...")
-                TextureView(ctx).apply {
+                Log.d(TAG, "creating SurfaceView...")
+                android.view.SurfaceView(ctx).apply {
+                    // DebugPlayerActivity 同款：媒体层置顶——否则 Compose 窗口内容盖视频
+                    setZOrderMediaOverlay(true)
                     layoutParams = android.view.ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                            Log.d(TAG, "surface available: ${w}x${h}")
-                            session.onSurfaceAvailable(Surface(st))
+                    holder.setFormat(android.graphics.PixelFormat.OPAQUE)
+                    holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                            Log.d(TAG, "surface created: ${holder.surface}")
+                            session.onSurfaceAvailable(holder.surface)
                         }
 
-                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
+                        override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, w: Int, h: Int) {
+                            Log.d(TAG, "surface changed: ${w}x${h}")
+                        }
 
-                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                        override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
                             Log.d(TAG, "surface destroyed")
                             session.onSurfaceDestroyed()
-                            return true
                         }
-
-                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                    }
+                    })
                 }
             },
             modifier = Modifier.fillMaxSize(),
@@ -155,7 +183,7 @@ fun PlayerScreen(
             )
         }
 
-        // 状态提示（非播放中时居中显示）
+        // 状态提示（非播放中时居中显示）；Started 后顺带显示帧计数（渲染管线诊断）
         if (statusMessage.isNotEmpty()) {
             Text(
                 text = statusMessage,

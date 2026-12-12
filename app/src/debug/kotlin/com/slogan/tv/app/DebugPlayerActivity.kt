@@ -183,12 +183,14 @@ class DebugPlayerActivity : ComponentActivity() {
                     val f = disk.openFile(
                         remotePath,
                         setOf(AccessMask.GENERIC_READ),
-                        emptySet(),
+                        java.util.EnumSet.noneOf(com.hierynomus.msfscc.FileAttributes::class.java),
                         SMB2ShareAccess.ALL,
                         SMB2CreateDisposition.FILE_OPEN,
-                        emptySet(),
+                        java.util.EnumSet.noneOf(SMB2CreateOptions::class.java),
                     )
-                    f.inputStream.use { s -> s.skip(offset); s }
+                    val s = f.inputStream
+                    s.skip(offset) // 服务器负责关流（use{} 会关掉再返回，读到 EOF）
+                    s
                 }.getOrThrow()
             }
         }

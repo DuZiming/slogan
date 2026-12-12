@@ -1,86 +1,37 @@
 /* Slogan 自有 mpv JNI 封装（LGPL 合规：动态链接 libmpv，自有代码）。
- * 替换 dev.jdtech.mpv AAR——暴露 mpv 底层句柄供渲染桥使用，
- * 并内置 EGL 渲染循环（ANativeWindow → EGL → mpv_render_context）。
- * 事件通过 JNI 回调 Kotlin（eventProperty* 系列）。 */
+ * 渲染架构（A55 实证多轮后裁定）：wid = android.view.Surface 全局引用 +
+ * vo=gpu + mpv 自带 android EGL 上下文（context_android.c）。mpv 自建
+ * EGL 配置/上下文与自身 shader 匹配；外部自管 EGL + mpv_render_context
+ * 的路线在本构建（mpv v0.40 + libplacebo master）上 shader 生成损坏
+ * （texture0 等 uniform 未声明 → 黑屏），已废弃。
+ * 事件通过专职事件线程（mpv_wait_event）→ JNI 回调 Kotlin。 */
 #include <jni.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
 #include <android/log.h>
-#include <android/native_window.h>
-#include <android/native_window_jni.h>
-#include <EGL/egl.h>
 #include <mpv/client.h>
-#include <mpv/render.h>
-#include <mpv/render_gl.h>
 
 #define TAG "SloganMpv"
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
-/* ---- 渲染器状态（每个 mpv 实例一份）---- */
+/* libavutil（Android 构建才有）：注册 JavaVM。mpv 的 vo/gpu/android 与
+ * ffmpeg 的 mediacodec 都从这里取 VM（libmpv 作为 dlopen 依赖，其自身
+ * JNI_OnLoad 不会被 JVM 调用，必须显式注册——A55 实证
+ * "No Java virtual machine has been registered"）。 */
+extern int av_jni_set_java_vm(void *vm, void *log_ctx);
+
+/* ---- 实例状态 ---- */
 typedef struct {
     mpv_handle *mpv;
-    mpv_render_context *render_ctx;
-    EGLDisplay egl_display;
-    EGLContext egl_context;
-    EGLSurface egl_surface;
-    ANativeWindow *window;
     pthread_mutex_t lock;
-    pthread_cond_t wake;
-    pthread_t render_thread;
-    volatile int render_running;
-    volatile int frame_pending;
-    volatile int surface_attached;
+    pthread_t event_thread;
+    volatile int event_running;
+    jobject wid_surface_ref; /* 交给 mpv 的 android.view.Surface 全局引用 */
     JavaVM *jvm;
     jobject global_ref; /* Kotlin MpvCore 实例，事件回调用 */
 } SloganMpv;
-
-static void *gl_get_proc(void *ctx, const char *name) {
-    (void)ctx;
-    return (void *)eglGetProcAddress(name);
-}
-
-/* ---- 渲染线程 ---- */
-static void on_mpv_redraw(void *ctx) {
-    SloganMpv *s = (SloganMpv *)ctx;
-    pthread_mutex_lock(&s->lock);
-    s->frame_pending = 1;
-    pthread_cond_signal(&s->wake);
-    pthread_mutex_unlock(&s->lock);
-}
-
-static void *render_loop(void *arg) {
-    SloganMpv *s = (SloganMpv *)arg;
-    while (s->render_running) {
-        pthread_mutex_lock(&s->lock);
-        while (s->render_running && !s->frame_pending) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_nsec += 200000000; /* 200ms */
-            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-            pthread_cond_timedwait(&s->wake, &s->lock, &ts);
-        }
-        int pending = s->frame_pending;
-        s->frame_pending = 0;
-        pthread_mutex_unlock(&s->lock);
-        if (!s->render_running) break;
-        if (!pending) continue;
-
-        if (s->egl_display != EGL_NO_DISPLAY &&
-            eglMakeCurrent(s->egl_display, s->egl_surface, s->egl_surface, s->egl_context)) {
-            int fbo = 0, flip = 1;
-            mpv_render_param params[] = {
-                {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
-                {MPV_RENDER_PARAM_FLIP_Y, &flip},
-                {MPV_RENDER_PARAM_INVALID, NULL},
-            };
-            mpv_render_context_render(s->render_ctx, params);
-            eglSwapBuffers(s->egl_display, s->egl_surface);
-        }
-    }
-    return NULL;
-}
 
 /* ---- mpv 事件 → Kotlin 回调 ---- */
 static void call_kotlin_event(SloganMpv *s, const char *method, const char *sig, ...) {
@@ -126,12 +77,8 @@ static void call_kotlin_event(SloganMpv *s, const char *method, const char *sig,
     if (attached) (*s->jvm)->DetachCurrentThread(s->jvm);
 }
 
-/* mpv wakeup 回调（mpv 内部线程调用）→ 唤醒事件线程 */
-static void on_mpv_wakeup(void *ctx) {
-    SloganMpv *s = (SloganMpv *)ctx;
-    /* 标记有待处理事件，由事件线程处理 */
-    call_kotlin_event(s, "onMpvEvent", "(I)V", (int)0 /*dummy*/);
-}
+/* mpv wakeup 回调已移除：mpv 客户端 API 禁止在 wakeup 回调里重入（曾与
+ * mpv_request_log_messages 互锁死锁）。事件改为专职线程阻塞在 mpv_wait_event。 */
 
 /* ---- JNI 导出 ---- */
 
@@ -142,20 +89,113 @@ Java_com_slogan_tv_player_core_MpvCore_nativeCreate(JNIEnv *env, jobject thiz) {
 
     (*env)->GetJavaVM(env, &s->jvm);
     s->global_ref = (*env)->NewGlobalRef(env, thiz);
-    s->egl_display = EGL_NO_DISPLAY;
-    s->egl_context = EGL_NO_CONTEXT;
-    s->egl_surface = EGL_NO_SURFACE;
     pthread_mutex_init(&s->lock, NULL);
-    pthread_cond_init(&s->wake, NULL);
+
+    /* 注册 JVM 给 ffmpeg/mpv 的 Android 后端（mediacodec、vo android 上下文） */
+    av_jni_set_java_vm((void *)s->jvm, NULL);
 
     s->mpv = mpv_create();
     if (!s->mpv) { free(s); return 0; }
 
-    /* 事件通知（wakeup → Kotlin 轮询 processEvent） */
-    mpv_set_wakeup_callback(s->mpv, on_mpv_wakeup, s);
-
     LOGD("nativeCreate: mpv=%p", s->mpv);
     return (jlong)(intptr_t)s;
+}
+
+/* 事件分发（只能在事件线程调用）：属性/日志/播放事件 → Kotlin 回调 */
+static void dispatch_mpv_event(SloganMpv *s, JNIEnv *env, mpv_event *event) {
+    switch (event->event_id) {
+    case MPV_EVENT_PROPERTY_CHANGE: {
+        mpv_event_property *prop = event->data;
+        if (!prop) break;
+        if (prop->format == MPV_FORMAT_DOUBLE) {
+            call_kotlin_event(s, "eventProperty", "(Ljava/lang/String;D)V",
+                               prop->name, *(double *)prop->data);
+        } else if (prop->format == MPV_FORMAT_FLAG) {
+            call_kotlin_event(s, "eventProperty", "(Ljava/lang/String;Z)V",
+                               prop->name, (int)(*(int *)prop->data));
+        } else if (prop->format == MPV_FORMAT_STRING) {
+            jstring jname = (*env)->NewStringUTF(env, prop->name);
+            jstring jval = (*env)->NewStringUTF(env, *(char **)prop->data);
+            jclass cls = (*env)->GetObjectClass(env, s->global_ref);
+            jmethodID mid = (*env)->GetMethodID(env, cls, "eventProperty", "(Ljava/lang/String;Ljava/lang/String;)V");
+            if (mid) (*env)->CallVoidMethod(env, s->global_ref, mid, jname, jval);
+        } else if (prop->format == MPV_FORMAT_INT64) {
+            call_kotlin_event(s, "eventProperty", "(Ljava/lang/String;J)V",
+                               prop->name, (long)(*(int64_t *)prop->data));
+        } else if (prop->format == MPV_FORMAT_NODE) {
+            /* observeProperty 用 NODE 注册；常见数值/布尔在此归一化投递 */
+            mpv_node *node = prop->data;
+            switch (node ? node->format : MPV_FORMAT_NONE) {
+            case MPV_FORMAT_DOUBLE:
+                call_kotlin_event(s, "eventProperty", "(Ljava/lang/String;D)V",
+                                   prop->name, node->u.double_);
+                break;
+            case MPV_FORMAT_FLAG:
+                call_kotlin_event(s, "eventProperty", "(Ljava/lang/String;Z)V",
+                                   prop->name, (int)node->u.flag);
+                break;
+            case MPV_FORMAT_INT64:
+                call_kotlin_event(s, "eventProperty", "(Ljava/lang/String;J)V",
+                                   prop->name, (long)node->u.int64);
+                break;
+            case MPV_FORMAT_STRING: {
+                jstring jname = (*env)->NewStringUTF(env, prop->name);
+                jstring jval = (*env)->NewStringUTF(env, node->u.string);
+                jclass cls = (*env)->GetObjectClass(env, s->global_ref);
+                jmethodID mid = (*env)->GetMethodID(env, cls, "eventProperty", "(Ljava/lang/String;Ljava/lang/String;)V");
+                if (mid) (*env)->CallVoidMethod(env, s->global_ref, mid, jname, jval);
+                break;
+            }
+            default:
+                break;
+            }
+        } else if (prop->format == MPV_FORMAT_NONE) {
+            /* 属性不可用 */
+            jstring jname = (*env)->NewStringUTF(env, prop->name);
+            jclass cls = (*env)->GetObjectClass(env, s->global_ref);
+            jmethodID mid = (*env)->GetMethodID(env, cls, "eventProperty", "(Ljava/lang/String;)V");
+            if (mid) (*env)->CallVoidMethod(env, s->global_ref, mid, jname);
+        }
+        break;
+    }
+    case MPV_EVENT_LOG_MESSAGE: {
+        mpv_event_log_message *msg = event->data;
+        jstring jprefix = (*env)->NewStringUTF(env, msg->prefix);
+        jstring jtext = (*env)->NewStringUTF(env, msg->text);
+        jclass cls = (*env)->GetObjectClass(env, s->global_ref);
+        jmethodID mid = (*env)->GetMethodID(env, cls, "logMessage", "(Ljava/lang/String;ILjava/lang/String;)V");
+        if (mid) (*env)->CallVoidMethod(env, s->global_ref, mid, jprefix, (jint)msg->log_level, jtext);
+        break;
+    }
+    case MPV_EVENT_FILE_LOADED:
+    case MPV_EVENT_START_FILE:
+    case MPV_EVENT_END_FILE:
+    case MPV_EVENT_IDLE:
+    case MPV_EVENT_SEEK:
+    case MPV_EVENT_PLAYBACK_RESTART: {
+        jclass cls = (*env)->GetObjectClass(env, s->global_ref);
+        jmethodID mid = (*env)->GetMethodID(env, cls, "mpvEvent", "(I)V");
+        if (mid) (*env)->CallVoidMethod(env, s->global_ref, mid, (jint)event->event_id);
+        break;
+    }
+    default: break;
+    }
+}
+
+/* 专职事件线程：阻塞在 mpv_wait_event，串行分发到 Kotlin。
+ * 取代 wakeup→Kotlin→重入 wait_event 的旧路径（mpv API 禁止回调重入）。 */
+static void *event_loop(void *arg) {
+    SloganMpv *s = (SloganMpv *)arg;
+    JNIEnv *env = NULL;
+    if ((*s->jvm)->AttachCurrentThread(s->jvm, &env, NULL) != JNI_OK) return NULL;
+    while (s->event_running) {
+        mpv_event *event = mpv_wait_event(s->mpv, 0.5);
+        if (event->event_id == MPV_EVENT_NONE) continue;
+        dispatch_mpv_event(s, env, event);
+        if (event->event_id == MPV_EVENT_SHUTDOWN) break;
+    }
+    (*s->jvm)->DetachCurrentThread(s->jvm);
+    return NULL;
 }
 
 JNIEXPORT jboolean JNICALL
@@ -164,7 +204,10 @@ Java_com_slogan_tv_player_core_MpvCore_nativeInit(JNIEnv *env, jobject thiz, jlo
     if (!s || !s->mpv) return JNI_FALSE;
     int r = mpv_initialize(s->mpv);
     LOGD("nativeInit: r=%d", r);
-    return r == 0 ? JNI_TRUE : JNI_FALSE;
+    if (r != 0) return JNI_FALSE;
+    s->event_running = 1;
+    pthread_create(&s->event_thread, NULL, event_loop, s);
+    return JNI_TRUE;
 }
 
 JNIEXPORT void JNICALL
@@ -180,22 +223,18 @@ JNIEXPORT void JNICALL
 Java_com_slogan_tv_player_core_MpvCore_nativeDestroy(JNIEnv *env, jobject thiz, jlong ptr) {
     SloganMpv *s = (SloganMpv *)(intptr_t)ptr;
     if (!s) return;
-    /* 停渲染线程 */
-    pthread_mutex_lock(&s->lock);
-    s->render_running = 0;
-    pthread_cond_signal(&s->wake);
-    pthread_mutex_unlock(&s->lock);
-    if (s->render_thread) pthread_join(s->render_thread, NULL);
-    if (s->render_ctx) mpv_render_context_free(s->render_ctx);
-    /* 清 EGL */
-    if (s->egl_surface != EGL_NO_SURFACE) eglDestroySurface(s->egl_display, s->egl_surface);
-    if (s->egl_context != EGL_NO_CONTEXT) eglDestroyContext(s->egl_display, s->egl_context);
-    if (s->egl_display != EGL_NO_DISPLAY) eglTerminate(s->egl_display);
-    if (s->window) ANativeWindow_release(s->window);
+    /* 停事件线程（0.5s 超时自退，join 后才能动 s->mpv） */
+    s->event_running = 0;
+    if (s->event_thread) pthread_join(s->event_thread, NULL);
+    if (s->wid_surface_ref) {
+        int64_t none = -1;
+        mpv_set_option(s->mpv, "wid", MPV_FORMAT_INT64, &none);
+        (*env)->DeleteGlobalRef(env, s->wid_surface_ref);
+        s->wid_surface_ref = NULL;
+    }
     if (s->mpv) mpv_destroy(s->mpv);
     if (s->global_ref) (*env)->DeleteGlobalRef(env, s->global_ref);
     pthread_mutex_destroy(&s->lock);
-    pthread_cond_destroy(&s->wake);
     free(s);
 }
 
@@ -203,100 +242,30 @@ JNIEXPORT jboolean JNICALL
 Java_com_slogan_tv_player_core_MpvCore_nativeAttachSurface(
         JNIEnv *env, jobject thiz, jlong ptr, jobject surface) {
     SloganMpv *s = (SloganMpv *)(intptr_t)ptr;
-    if (!s || !s->mpv) return JNI_FALSE;
+    if (!s || !s->mpv || !surface) return JNI_FALSE;
 
-    /* Phase 1（持锁）：停旧渲染线程 + 清旧资源。
-       attach/detach 由上层（PlaybackSession 单线程调度）串行化。 */
     pthread_mutex_lock(&s->lock);
-
-    if (s->render_running) {
-        s->render_running = 0;
-        pthread_cond_signal(&s->wake);
-        pthread_mutex_unlock(&s->lock);
-        pthread_join(s->render_thread, NULL);
-        pthread_mutex_lock(&s->lock);
+    /* 旧引用清理（Surface 重建再 attach 的场景） */
+    if (s->wid_surface_ref) {
+        (*env)->DeleteGlobalRef(env, s->wid_surface_ref);
+        s->wid_surface_ref = NULL;
     }
-    if (s->render_ctx) { mpv_render_context_free(s->render_ctx); s->render_ctx = NULL; }
-    if (s->egl_surface != EGL_NO_SURFACE) { eglDestroySurface(s->egl_display, s->egl_surface); s->egl_surface = EGL_NO_SURFACE; }
-    if (s->egl_context != EGL_NO_CONTEXT) { eglDestroyContext(s->egl_display, s->egl_context); s->egl_context = EGL_NO_CONTEXT; }
-    if (s->window) { ANativeWindow_release(s->window); s->window = NULL; }
-
+    jobject ref = (*env)->NewGlobalRef(env, surface);
     pthread_mutex_unlock(&s->lock);
+    if (!ref) { LOGE("attachSurface: NewGlobalRef failed"); return JNI_FALSE; }
 
-    /* Phase 2（不持锁）：建立新 EGL + mpv 渲染上下文。
-       关键：mpv_render_context_set_update_callback 在注册时会同步触发
-       on_mpv_redraw（若注册时已有 pending update），而 on_mpv_redraw 要拿
-       s->lock——若在此处持锁即自死锁（A55 bugreport 实证）。此阶段渲染线程
-       尚未启动，字段只写局部变量，on_mpv_wakeup/on_mpv_redraw 并发进入也只
-       触碰 frame_pending/wake，安全。 */
-    ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
-    EGLDisplay display = EGL_NO_DISPLAY;
-    EGLContext context = EGL_NO_CONTEXT;
-    EGLSurface egl_surface = EGL_NO_SURFACE;
-    mpv_render_context *render_ctx = NULL;
-
-    if (!window) goto fail;
-
-    display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    if (display == EGL_NO_DISPLAY) goto fail;
-    eglInitialize(display, NULL, NULL);
-
-    const EGLint cfg_attrs[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-        EGL_NONE
-    };
-    EGLConfig config; EGLint num = 0;
-    if (!eglChooseConfig(display, cfg_attrs, &config, 1, &num) || num < 1) goto fail;
-
-    const EGLint ctx_attrs[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-    context = eglCreateContext(display, config, EGL_NO_CONTEXT, ctx_attrs);
-    if (context == EGL_NO_CONTEXT) goto fail;
-
-    egl_surface = eglCreateWindowSurface(display, config, window, NULL);
-    if (egl_surface == EGL_NO_SURFACE) goto fail;
-
-    /* mpv_render_context_create 的 get_proc_address 回调需要 EGL 上下文 current */
-    if (!eglMakeCurrent(display, egl_surface, egl_surface, context)) {
-        LOGE("eglMakeCurrent failed: 0x%x", eglGetError());
-        goto fail;
+    /* wid = Surface 全局引用（mpv-android 同款约定）：
+     * vo=gpu + context_android 自建 EGL；vo_mediacodec_embed 也用同一 wid。 */
+    int64_t wid = (int64_t)(intptr_t)ref;
+    int r = mpv_set_option(s->mpv, "wid", MPV_FORMAT_INT64, &wid);
+    if (r < 0) {
+        LOGE("attachSurface: set wid failed: %d", r);
+        (*env)->DeleteGlobalRef(env, ref);
+        return JNI_FALSE;
     }
-
-    /* 创建 mpv 渲染上下文（核心差异：自有构建暴露 mpv 句柄，这里直接用） */
-    mpv_render_param params[] = {
-        {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_OPENGL},
-        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &(mpv_opengl_init_params){gl_get_proc, NULL}},
-        {MPV_RENDER_PARAM_INVALID, NULL},
-    };
-    if (mpv_render_context_create(&render_ctx, s->mpv, params) < 0) {
-        LOGE("mpv_render_context_create failed");
-        goto fail;
-    }
-    mpv_render_context_set_update_callback(render_ctx, on_mpv_redraw, s);
-
-    /* Phase 3（持锁）：发布新状态 + 启动渲染线程 */
-    pthread_mutex_lock(&s->lock);
-    s->window = window;
-    s->egl_display = display;
-    s->egl_context = context;
-    s->egl_surface = egl_surface;
-    s->render_ctx = render_ctx;
-    s->render_running = 1;
-    s->frame_pending = 1;
-    s->surface_attached = 1;
-    pthread_create(&s->render_thread, NULL, render_loop, s);
-    pthread_mutex_unlock(&s->lock);
-    LOGD("attachSurface: EGL+render_ctx OK");
+    s->wid_surface_ref = ref;
+    LOGD("attachSurface: wid=%lld OK", (long long)wid);
     return JNI_TRUE;
-
-fail:
-    LOGE("attachSurface failed");
-    if (render_ctx) { mpv_render_context_free(render_ctx); }
-    if (egl_surface != EGL_NO_SURFACE) { eglDestroySurface(display, egl_surface); }
-    if (context != EGL_NO_CONTEXT) { eglDestroyContext(display, context); }
-    if (window) { ANativeWindow_release(window); }
-    return JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -304,19 +273,14 @@ Java_com_slogan_tv_player_core_MpvCore_nativeDetachSurface(JNIEnv *env, jobject 
     SloganMpv *s = (SloganMpv *)(intptr_t)ptr;
     if (!s) return;
     pthread_mutex_lock(&s->lock);
-    if (s->render_running) {
-        s->render_running = 0;
-        pthread_cond_signal(&s->wake);
-        pthread_mutex_unlock(&s->lock);
-        pthread_join(s->render_thread, NULL);
-        pthread_mutex_lock(&s->lock);
+    if (s->wid_surface_ref) {
+        int64_t none = -1;
+        mpv_set_option(s->mpv, "wid", MPV_FORMAT_INT64, &none);
+        (*env)->DeleteGlobalRef(env, s->wid_surface_ref);
+        s->wid_surface_ref = NULL;
     }
-    if (s->render_ctx) { mpv_render_context_free(s->render_ctx); s->render_ctx = NULL; }
-    if (s->egl_surface != EGL_NO_SURFACE) { eglDestroySurface(s->egl_display, s->egl_surface); s->egl_surface = EGL_NO_SURFACE; }
-    if (s->egl_context != EGL_NO_CONTEXT) { eglDestroyContext(s->egl_display, s->egl_context); s->egl_context = EGL_NO_CONTEXT; }
-    if (s->window) { ANativeWindow_release(s->window); s->window = NULL; }
-    s->surface_attached = 0;
     pthread_mutex_unlock(&s->lock);
+    LOGD("detachSurface: wid cleared");
 }
 
 /* ---- mpv 核心 API 直通 ---- */
@@ -464,67 +428,6 @@ Java_com_slogan_tv_player_core_MpvCore_nativeObserveProperty(
     int r = mpv_observe_property(s->mpv, id, c_name, MPV_FORMAT_NODE);
     (*env)->ReleaseStringUTFChars(env, name, c_name);
     return r;
-}
-
-/* 处理事件（由 Kotlin 在 wake 回调中调用）→ 分发属性变更 */
-JNIEXPORT void JNICALL
-Java_com_slogan_tv_player_core_MpvCore_nativeProcessEvents(JNIEnv *env, jobject thiz, jlong ptr) {
-    SloganMpv *s = (SloganMpv *)(intptr_t)ptr;
-    if (!s) return;
-    while (1) {
-        mpv_event *event = mpv_wait_event(s->mpv, 0);
-        if (event->event_id == MPV_EVENT_NONE) break;
-        switch (event->event_id) {
-        case MPV_EVENT_PROPERTY_CHANGE: {
-            mpv_event_property *prop = event->data;
-            if (!prop) break;
-            if (prop->format == MPV_FORMAT_DOUBLE) {
-                call_kotlin_event(s, "eventProperty", "(Ljava/lang/String;D)V",
-                                   prop->name, *(double *)prop->data);
-            } else if (prop->format == MPV_FORMAT_FLAG) {
-                call_kotlin_event(s, "eventProperty", "(Ljava/lang/String;Z)V",
-                                   prop->name, (int)(*(int *)prop->data));
-            } else if (prop->format == MPV_FORMAT_STRING) {
-                jstring jname = (*env)->NewStringUTF(env, prop->name);
-                jstring jval = (*env)->NewStringUTF(env, *(char **)prop->data);
-                jclass cls = (*env)->GetObjectClass(env, s->global_ref);
-                jmethodID mid = (*env)->GetMethodID(env, cls, "eventProperty", "(Ljava/lang/String;Ljava/lang/String;)V");
-                if (mid) (*env)->CallVoidMethod(env, s->global_ref, mid, jname, jval);
-            } else if (prop->format == MPV_FORMAT_INT64) {
-                call_kotlin_event(s, "eventProperty", "(Ljava/lang/String;J)V",
-                                   prop->name, (long)(*(int64_t *)prop->data));
-            } else if (prop->format == MPV_FORMAT_NONE) {
-                /* 属性不可用 */
-                jstring jname = (*env)->NewStringUTF(env, prop->name);
-                jclass cls = (*env)->GetObjectClass(env, s->global_ref);
-                jmethodID mid = (*env)->GetMethodID(env, cls, "eventProperty", "(Ljava/lang/String;)V");
-                if (mid) (*env)->CallVoidMethod(env, s->global_ref, mid, jname);
-            }
-            break;
-        }
-        case MPV_EVENT_LOG_MESSAGE: {
-            mpv_event_log_message *msg = event->data;
-            jstring jprefix = (*env)->NewStringUTF(env, msg->prefix);
-            jstring jtext = (*env)->NewStringUTF(env, msg->text);
-            jclass cls = (*env)->GetObjectClass(env, s->global_ref);
-            jmethodID mid = (*env)->GetMethodID(env, cls, "logMessage", "(Ljava/lang/String;ILjava/lang/String;)V");
-            if (mid) (*env)->CallVoidMethod(env, s->global_ref, mid, jprefix, (jint)msg->log_level, jtext);
-            break;
-        }
-        case MPV_EVENT_FILE_LOADED:
-        case MPV_EVENT_START_FILE:
-        case MPV_EVENT_END_FILE:
-        case MPV_EVENT_IDLE:
-        case MPV_EVENT_SEEK:
-        case MPV_EVENT_PLAYBACK_RESTART: {
-            jclass cls = (*env)->GetObjectClass(env, s->global_ref);
-            jmethodID mid = (*env)->GetMethodID(env, cls, "mpvEvent", "(I)V");
-            if (mid) (*env)->CallVoidMethod(env, s->global_ref, mid, (jint)event->event_id);
-            break;
-        }
-        default: break;
-        }
-    }
 }
 
 JNIEXPORT jlong JNICALL

@@ -1,6 +1,6 @@
 #!/bin/bash
 set -e
-DST="/mnt/c/Users/admin/Desktop/slogan/.claude/worktrees/player-kernel/player/src/main/jniLibs"
+DST="$(cd "$(dirname "$0")/.." && pwd)/player/src/main/jniLibs"
 for ABI in arm64-v8a armeabi-v7a; do
   mkdir -p "$DST/$ABI"
   P="/opt/libmpv-lgpl/prefix-$ABI/lib"

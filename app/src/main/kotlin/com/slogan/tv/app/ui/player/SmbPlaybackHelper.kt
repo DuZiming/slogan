@@ -1,16 +1,30 @@
 package com.slogan.tv.app.ui.player
 
 import android.util.Log
+import com.hierynomus.msdtyp.AccessMask
+import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2CreateOptions
+import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.smbj.SMBClient
+import com.hierynomus.smbj.SmbConfig
+import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.connection.Connection
+import com.hierynomus.smbj.share.DiskShare
 import com.slogan.tv.library.stream.LoopbackStreamServer
 import com.slogan.tv.library.stream.SmbStreamSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.InputStream
+import java.util.concurrent.TimeUnit
 
 private const val TAG = "SmbPlaybackHelper"
 
 /**
  * SMB 播放辅助：将 SMB 文件注册到回环流服务器，生成 mpv 可播放的 HTTP URL。
+ *
+ * 连接生命周期（A55 实证修复）：整个播放页共享一条 SMB 链路（连接/会话/共享），
+ * 每次.seek/重开只 openFile——此前每次 open 都新建全套连接且从不关闭，
+ * NAS 端 tree connect 数饱和后返回 STATUS_REQUEST_NOT_ACCEPTED。stop() 关闭全部。
  */
 class SmbPlaybackHelper(
     private val host: String,
@@ -19,6 +33,8 @@ class SmbPlaybackHelper(
     private val password: String?,
 ) {
     private var server: LoopbackStreamServer? = null
+    private var connection: Connection? = null
+    private var diskShare: DiskShare? = null
 
     /**
      * 将 SMB 文件路径转为可播放的回环 HTTP URL。
@@ -35,12 +51,17 @@ class SmbPlaybackHelper(
             if (server == null) server = LoopbackStreamServer()
             val srv = server!!
 
+            // 文件大小必须在注册时给出：服务器才能响应 Range（moov 在尾部的
+            // MP4 需要 seek 到接近末尾，无 Content-Length 时 mpv 报 moov not found）
+            val inSharePath = filePath.removePrefix("$share/")
+            val size = fileLength(inSharePath)
+
             val source = SmbStreamSource(
-                lengthBytes = null,
-                openAt = { offset -> openSmbStream(offset, filePath) },
+                lengthBytes = size,
+                openAt = { offset -> openSmbStream(offset, inSharePath) },
             )
             val url = srv.register(filePath, source)
-            Log.d(TAG, "resolved: $url")
+            Log.d(TAG, "resolved: $url (size=$size)")
             url
         } catch (e: Exception) {
             Log.e(TAG, "resolve failed", e)
@@ -48,44 +69,62 @@ class SmbPlaybackHelper(
         }
     }
 
-    /** 打开 SMB 文件流（smbj 实现） */
-    private fun openSmbStream(offset: Long, filePath: String): InputStream {
-        val connection = SMB_CLIENT.connect(host)
-        val auth = com.hierynomus.smbj.auth.AuthenticationContext(
-            user ?: "", (password ?: "").toCharArray(), "",
-        )
-        val session = connection.authenticate(auth)
-        val disk = session.connectShare(share) as com.hierynomus.smbj.share.DiskShare
-        val file = disk.openFile(
-            filePath,
-            setOf(com.hierynomus.msdtyp.AccessMask.GENERIC_READ),
-            emptySet(),
-            com.hierynomus.mssmb2.SMB2ShareAccess.ALL,
-            com.hierynomus.mssmb2.SMB2CreateDisposition.FILE_OPEN,
-            emptySet(),
-        )
-        val stream: InputStream = file.inputStream
-        // 跳到指定偏移
-        var remaining = offset
-        val buf = ByteArray(64 * 1024)
-        while (remaining > 0) {
-            val skipped = stream.skip(minOf(remaining, buf.size.toLong()))
-            if (skipped <= 0) break
-            remaining -= skipped
+    private fun fileLength(inSharePath: String): Long? = runCatching {
+        openFile(inSharePath).use { f ->
+            f.fileInformation.standardInformation?.endOfFile
         }
-        return stream
+    }.getOrNull()
+
+    private fun openFile(inSharePath: String): com.hierynomus.smbj.share.File =
+        openShare().openFile(
+            inSharePath,
+            setOf(AccessMask.GENERIC_READ),
+            java.util.EnumSet.noneOf(com.hierynomus.msfscc.FileAttributes::class.java),
+            SMB2ShareAccess.ALL,
+            SMB2CreateDisposition.FILE_OPEN,
+            java.util.EnumSet.noneOf(SMB2CreateOptions::class.java),
+        )
+
+    /** 打开 SMB 文件流（复用共享链路；服务器负责关流）。
+     *  注意一：fileAttributes/createOptions 必须用 EnumSet——普通空集合会让
+     *  smbj 的 EnumSet.copyOf 抛 "Collection is empty"（A55/桌面均实证）。
+     *  注意二：媒体库的 path 带共享名前缀（"电影/xxx.mkv"，见 SmbjClient 路径映射），
+     *  openFile 要共享内路径——剥掉前缀。
+     *  注意三：定位读（SmbFileInputStream）——Range seek 到 GB 级偏移不能顺序 skip。 */
+    private fun openSmbStream(offset: Long, inSharePath: String): InputStream {
+        val file = openFile(inSharePath)
+        val size = file.fileInformation.standardInformation?.endOfFile ?: 0L
+        return com.slogan.tv.library.stream.SmbFileInputStream(file, offset, size)
+    }
+
+    @Synchronized
+    private fun openShare(): DiskShare {
+        diskShare?.let { return it }
+        val conn = SMB_CLIENT.connect(host)
+        val auth = AuthenticationContext(user ?: "", (password ?: "").toCharArray(), "")
+        val session = conn.authenticate(auth)
+        val disk = session.connectShare(share) as DiskShare
+        connection = conn
+        diskShare = disk
+        Log.d(TAG, "SMB link established to $host/$share")
+        return disk
     }
 
     fun stop() {
         server?.stop()
         server = null
+        runCatching { diskShare?.close() }
+        runCatching { connection?.close() }
+        diskShare = null
+        connection = null
+        Log.d(TAG, "SMB link closed")
     }
 
     companion object {
-        private val SMB_CLIENT = com.hierynomus.smbj.SMBClient(
-            com.hierynomus.smbj.SmbConfig.builder()
-                .withTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-                .withSoTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+        private val SMB_CLIENT = SMBClient(
+            SmbConfig.builder()
+                .withTimeout(10, TimeUnit.SECONDS)
+                .withSoTimeout(10, TimeUnit.SECONDS)
                 .build(),
         )
     }

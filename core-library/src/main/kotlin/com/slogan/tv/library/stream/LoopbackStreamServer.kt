@@ -23,7 +23,10 @@ interface StreamSource {
  * 最小 HTTP/1.1：GET/HEAD、Range（bytes=a-b 与 bytes=-n）、206/Content-Range。
  * 只绑回环、无鉴权（本机唯一消费者）。
  */
-class LoopbackStreamServer {
+class LoopbackStreamServer(
+    /** 连接处理异常观察口（静默吞异常曾让 SMB 流 bug 藏了两个计划——不再静默）。 */
+    private val onError: ((Exception) -> Unit)? = null,
+) {
 
     private val sources = HashMap<String, StreamSource>()
     private var serverSocket: ServerSocket? = null
@@ -31,11 +34,14 @@ class LoopbackStreamServer {
     private var running = false
     private val pool = Executors.newCachedThreadPool()
 
-    /** 启动（幂等）；port=0 表示随机可用端口。返回实际端口。 */
+    /** 启动（幂等）；port=0 表示随机可用端口。返回实际端口。
+     *  显式绑 IPv4 127.0.0.1：ART 上 getLoopbackAddress 可能是 ::1，
+     *  mpv/ffmpeg 连 127.0.0.1 会 Connection refused（A55 实证）。 */
     @Synchronized
     fun start(port: Int = 0): Int {
         serverSocket?.let { return it.localPort }
-        val socket = ServerSocket(port, 8, InetAddress.getLoopbackAddress())
+        val loopback = InetAddress.getByName("127.0.0.1")
+        val socket = ServerSocket(port, 8, loopback)
         serverSocket = socket
         running = true
         Thread({ acceptLoop(socket) }, "loopback-stream").apply {
@@ -77,7 +83,11 @@ class LoopbackStreamServer {
             } catch (e: Exception) {
                 return
             }
-            pool.submit { runCatching { handle(client) } }
+            pool.submit {
+                runCatching { handle(client) }.onFailure { e ->
+                    onError?.invoke(e as? Exception ?: RuntimeException(e))
+                }
+            }
         }
     }
 
@@ -88,6 +98,7 @@ class LoopbackStreamServer {
             val output = s.getOutputStream()
 
             val requestLine = readLine(input) ?: return
+            if (System.getenv("LOOPBACK_DEBUG") == "1") println("LOOPBACK req: $requestLine")
             val parts = requestLine.split(" ")
             if (parts.size < 2) return
             val method = parts[0].uppercase()

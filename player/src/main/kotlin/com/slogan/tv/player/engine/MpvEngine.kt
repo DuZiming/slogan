@@ -103,6 +103,10 @@ class MpvEngine(context: Context) : PlayerEngine {
     }
 
     init {
+        // 渲染裁定（A55 多轮实证）：wid=Surface 全局引用 + vo=gpu，mpv 用自带
+        // android EGL 上下文渲染（vo_mediacodec_embed 只有硬解帧、libmpv+
+        // 外部 EGL 的 shader 在本构建损坏——均不可用）
+        mpv.setOptionString("vo", "gpu")
         mpv.setOptionString("hwdec", "auto")
         mpv.setOptionString("keep-open", "always")
         mpv.init()

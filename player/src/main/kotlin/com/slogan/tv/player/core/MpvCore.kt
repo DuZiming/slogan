@@ -60,11 +60,6 @@ class MpvCore private constructor(context: Context) {
 
     fun observeProperty(name: String, id: Int): Int = nativeObserveProperty(nativePtr, name, id)
 
-    /** mpv 内核有事件待处理时由 native 调用 → Kotlin 侧处理属性变更 */
-    fun onMpvEvent(dummy: Int) {
-        nativeProcessEvents(nativePtr)
-    }
-
     /** native 回调：属性变更（Double） */
     fun eventProperty(name: String, value: Double) {
         listeners.forEach { it.eventProperty(name, value) }
@@ -138,6 +133,6 @@ class MpvCore private constructor(context: Context) {
     private external fun nativeSetPropertyString(ptr: Long, name: String, value: String): Int
     private external fun nativeSetPropertyBoolean(ptr: Long, name: String, value: Boolean): Int
     private external fun nativeObserveProperty(ptr: Long, name: String, id: Int): Int
-    private external fun nativeProcessEvents(ptr: Long)
+
     private external fun nativeGetMpvHandle(ptr: Long): Long
 }

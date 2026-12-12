@@ -69,7 +69,8 @@ for ABI in arm64-v8a armeabi-v7a; do
     --enable-cross-compile \
     --enable-shared --disable-static \
     --disable-programs --disable-doc --disable-avdevice \
-    --disable-network \
+    --disable-protocols --enable-protocol=file,http,tcp \
+    --disable-encoders --disable-muxers --enable-muxer=spdif \
     --disable-gpl --disable-nonfree --disable-version3 \
     --enable-pthreads --enable-jni --enable-mediacodec \
     --extra-cflags="-Os -fPIC" \
