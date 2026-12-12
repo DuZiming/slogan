@@ -16,20 +16,32 @@ object Routes {
     const val FILES = "files"
     const val SETTINGS = "settings"
     const val DETAIL = "detail/{entryId}"
-    const val PLAYER = "player/{entryId}"
+    const val PLAYER = "player?url={url}"
 
     fun detail(entryId: String) = "detail/$entryId"
-    fun player(entryId: String) = "player/$entryId"
+    fun player(url: String) = "player?url=$url"
 }
 
 @Composable
 fun AppNav() {
     val navController = rememberNavController()
+    val appViewModel: com.slogan.tv.app.AppViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
 
     NavHost(navController = navController, startDestination = Routes.HOME) {
         composable(Routes.HOME) {
             com.slogan.tv.app.ui.home.HomeScreen(
                 onNavigate = { route -> navController.navigate(route) },
+                onEntryClick = { entry ->
+                    val url = when (entry) {
+                        is com.slogan.tv.library.model.LibraryEntry.Movie -> entry.file.path
+                        is com.slogan.tv.library.model.LibraryEntry.Series ->
+                            entry.seasons.values.firstOrNull()?.firstOrNull()?.file?.path ?: ""
+                        is com.slogan.tv.library.model.LibraryEntry.Episode -> entry.file.path
+                    }
+                    // 测试：直接跳播放页（绕过详情页）
+                    navController.navigate("player?url=$url")
+                },
+                viewModel = appViewModel,
             )
         }
         composable(Routes.MOVIES) {
@@ -76,7 +88,12 @@ fun AppNav() {
             )
         }
         composable(Routes.PLAYER) { backStackEntry ->
-            // TODO: PlayerScreen(entryId = backStackEntry.arguments?.getString("entryId"))
+            val url = backStackEntry.arguments?.getString("url")
+                ?: "file:///sdcard/Android/data/com.slogan.tv/files/sample.mp4"
+            com.slogan.tv.app.ui.player.PlayerScreen(
+                playUrl = url,
+                onBack = { navController.popBackStack() },
+            )
         }
     }
 }
