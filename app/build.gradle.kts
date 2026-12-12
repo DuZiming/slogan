@@ -48,5 +48,5 @@ dependencies {
     implementation(libs.navigation.compose)
     implementation(libs.coil.compose)
 
-    debugImplementation(libs.smbj)
+    implementation(libs.smbj)
 }
