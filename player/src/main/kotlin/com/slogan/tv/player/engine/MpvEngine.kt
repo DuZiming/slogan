@@ -103,12 +103,16 @@ class MpvEngine(context: Context) : PlayerEngine {
     }
 
     init {
-        // 渲染裁定（A55 实证，截图哈希去伪后）：唯一出过真实像素的是
-        // vo_mediacodec_embed + wid（02:51 运行）；vo=gpu 走 mpv 自带 android
-        // EGL 上下文也黑屏（多轮验证）。注意 mediacodec_embed 只显示硬解帧
-        // （IMGFMT_MEDIACODEC）——软解格式（如 AV1）无画面，v1 已知限制。
+        // 渲染裁定（A55 实证）：vo=mediacodec_embed + wid + hwdec=mediacodec（直连，
+        // 非 copy）是唯一链路：解码器拿 Surface 隧道送显（HWC "Device" 合成，
+        // screenrecord 虚拟显示拍不到，物理屏可见）。vo=gpu 走 mpv 自带 android
+        // EGL 上下文在此前实验中黑屏。mediacodec_embed 只显示硬解帧（无 mediacodec
+        // 包装的编码/软解回退 → 无画面，v1 已知限制）。
         mpv.setOptionString("vo", "mediacodec_embed")
-        mpv.setOptionString("hwdec", "auto")
+        // 显式直连硬解：hwdec=auto 的白名单不含直连 mediacodec（只探到 copy，
+        // 输出软帧 nv12 → mediacodec_embed 不收 → 黑屏）；显式 "mediacodec"
+        // 匹配直连方法，解码器经 vo 的 hwdec device 拿到 Surface（mpv-android 同款）
+        mpv.setOptionString("hwdec", "mediacodec")
         mpv.setOptionString("keep-open", "always")
         mpv.init()
         mpv.requestLogMessages("v")
@@ -168,7 +172,9 @@ class MpvEngine(context: Context) : PlayerEngine {
 
     override fun load(url: String, options: PlaybackOptions) {
         resetProgress()
-        mpv.setOptionString("hwdec", if (options.hwdec) "auto" else "no")
+        // 直连硬解（非 copy）：copy 输出软帧 nv12，mediacodec_embed 不收 → 黑屏；
+        // 显式 "mediacodec" 匹配 h264_mediacodec-mediacodec 直连方法（mpv-android 同款配置）
+        mpv.setOptionString("hwdec", if (options.hwdec) "mediacodec" else "no")
         if (options.audioSpdif.isNotEmpty()) {
             mpv.setOptionString("audio-spdif", options.audioSpdif.joinToString(","))
         } else {
