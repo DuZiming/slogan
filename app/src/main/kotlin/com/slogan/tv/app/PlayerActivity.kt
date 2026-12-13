@@ -34,6 +34,8 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var session: PlaybackSession
     private lateinit var smbHelper: SmbPlaybackHelper
     private lateinit var statusText: TextView
+    private lateinit var titleText: TextView
+    private lateinit var progressBar: android.widget.ProgressBar
     private var osdJob: Job? = null
 
     @SuppressLint("SetTextI18n")
@@ -49,18 +51,41 @@ class PlayerActivity : ComponentActivity() {
             setZOrderMediaOverlay(true)
             holder.setFormat(android.graphics.PixelFormat.OPAQUE)
         }
+        // OSD（评审 F10）：顶部标题 + 进度/时长 + 底部细红进度条
+        titleText = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            setPadding(24, 16, 24, 8)
+            text = playUrl.substringAfterLast('/')
+        }
         statusText = TextView(this).apply {
             setTextColor(Color.WHITE)
-            setBackgroundColor(0x66000000)
             textSize = 16f
-            setPadding(24, 16, 24, 16)
-            text = "初始化引擎..."
+            setPadding(24, 0, 24, 16)
         }
-        val statusParams = FrameLayout.LayoutParams(
+        progressBar = android.widget.ProgressBar(
+            this, null, android.R.attr.progressBarStyleHorizontal,
+        ).apply {
+            max = 1000
+            progressTintList = android.content.res.ColorStateList.valueOf(0xFFE50914.toInt())
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x33FFFFFF)
+        }
+        val osdPanel = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackgroundColor(0x66000000)
+        }
+        osdPanel.addView(titleText)
+        osdPanel.addView(statusText)
+        val osdParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
         )
-        statusParams.gravity = Gravity.TOP or Gravity.START
+        osdParams.gravity = Gravity.TOP or Gravity.START
+        val barParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            6,
+            Gravity.BOTTOM or Gravity.START,
+        )
         setContentView(
             FrameLayout(this).apply {
                 setBackgroundColor(Color.BLACK)
@@ -71,7 +96,8 @@ class PlayerActivity : ComponentActivity() {
                         FrameLayout.LayoutParams.MATCH_PARENT,
                     ),
                 )
-                addView(statusText, statusParams)
+                addView(osdPanel, osdParams)
+                addView(progressBar, barParams)
             },
         )
 
@@ -119,21 +145,59 @@ class PlayerActivity : ComponentActivity() {
                 if (state is EngineState.Error) {
                     statusText.text = "播放失败: ${state.message}"
                 }
+                // 进度条常显（细红条）；位置/时长来自引擎状态
+                val pos = when (state) {
+                    is EngineState.Playing -> state.positionMs
+                    is EngineState.Paused -> state.positionMs
+                    is EngineState.Buffering -> state.positionMs
+                    else -> 0L
+                }
+                val dur = when (state) {
+                    is EngineState.Playing -> state.durationMs
+                    is EngineState.Paused -> state.durationMs
+                    else -> 0L
+                }
+                if (dur > 0) {
+                    progressBar.progress = ((pos.coerceIn(0, dur)) * 1000 / dur).toInt()
+                } else {
+                    progressBar.progress = 0
+                }
             }
         }
         session.start(playUrl)
     }
 
-    /** 遥控按键：返回=退出；OK=播放/暂停；左右=±10s；任意键亮状态条 5s。 */
+    /** 遥控按键：返回=退出；OK=播放/暂停（首按防重）；左右=±10s（支持长按连发）；
+     *  任意键亮 OSD 5s。 */
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         return when (keyCode) {
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_BUTTON_B -> {
                 finish()
                 true
             }
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                val st = session.engineState.value
-                if (st is EngineState.Playing) session.pause() else session.play()
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                if (event?.repeatCount == 0) { // 评审 F9：按住 OK 的自动重发不得抖动暂停态
+                    val st = session.engineState.value
+                    if (st is EngineState.Playing) session.pause() else session.play()
+                }
+                showOsd()
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                if (event?.repeatCount == 0) {
+                    val st = session.engineState.value
+                    if (st is EngineState.Playing) session.pause() else session.play()
+                }
+                showOsd()
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                session.play()
+                showOsd()
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                session.pause()
                 showOsd()
                 true
             }
@@ -163,7 +227,7 @@ class PlayerActivity : ComponentActivity() {
         showOsd()
     }
 
-    /** 状态条显示当前进度，5 秒无操作隐藏。 */
+    /** 状态条显示当前进度，5 秒无操作隐藏标题与文本（进度条常显）。 */
     @SuppressLint("SetTextI18n")
     private fun showOsd() {
         val s = session.engineState.value
@@ -178,11 +242,19 @@ class PlayerActivity : ComponentActivity() {
             is EngineState.Paused -> s.durationMs
             else -> 0L
         }
-        statusText.text = "${formatTime(pos)}" + if (dur > 0) " / ${formatTime(dur)}" else ""
+        val stateLabel = when (s) {
+            is EngineState.Paused -> "⏸ "
+            is EngineState.Buffering -> "… "
+            else -> ""
+        }
+        statusText.text = stateLabel + formatTime(pos) + if (dur > 0) " / ${formatTime(dur)}" else ""
+        titleText.visibility = android.view.View.VISIBLE
+        statusText.visibility = android.view.View.VISIBLE
         osdJob?.cancel()
         osdJob = lifecycleScope.launch {
             delay(5_000)
-            statusText.text = ""
+            titleText.visibility = android.view.View.GONE
+            statusText.visibility = android.view.View.GONE
         }
     }
 
@@ -190,6 +262,30 @@ class PlayerActivity : ComponentActivity() {
         session.close()
         // smbHelper 为进程级共享（PlaybackService），此处不 stop
         super.onDestroy()
+    }
+
+    // 评审 F8：singleTop 下二次启动走 onNewIntent——切换到新片而不是忽略
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        val url = intent.getStringExtra(EXTRA_URL) ?: return
+        titleText.text = url.substringAfterLast('/')
+        session.start(url)
+    }
+
+    // 评审 F6：Home 键 → onStop 暂停（surface 已销毁，继续解码只会烧 CPU/占解码器）；
+    // 回前台 onStart 恢复（surfaceCreated → session 重挂 wid 不重载）。
+    // 用户手动暂停过的，回来保持暂停。
+    private var wasPlayingBeforeStop = false
+
+    override fun onStop() {
+        wasPlayingBeforeStop = session.engineState.value is EngineState.Playing
+        if (wasPlayingBeforeStop) session.pause()
+        super.onStop()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (wasPlayingBeforeStop) session.play()
     }
 
     private fun MpvEngine.asEngineHandle(): EngineHandle = object : EngineHandle {

@@ -114,9 +114,16 @@ class MpvEngine(context: Context) : PlayerEngine {
         // 匹配直连方法，解码器经 vo 的 hwdec device 拿到 Surface（mpv-android 同款）
         mpv.setOptionString("hwdec", "mediacodec")
         mpv.setOptionString("keep-open", "always")
-        mpv.init()
-        mpv.requestLogMessages("v")
+        // 先挂监听、再 init/requestLogMessages：事件线程启动时监听已在位
+        // （评审 F2：避免 add 与日志洪泛迭代竞态 CME）
         mpv.addEventListener(listener)
+        mpv.init()
+        if (com.slogan.tv.player.BuildConfig.DEBUG) {
+            // verbose 仅 debug：release 下每秒数十条日志会放大 JNI 局部引用与 CPU 开销
+            mpv.requestLogMessages("v")
+        } else {
+            mpv.requestLogMessages("warn")
+        }
         mpv.observeProperty("time-pos", 1)
         mpv.observeProperty("duration", 2)
         mpv.observeProperty("pause", 3)

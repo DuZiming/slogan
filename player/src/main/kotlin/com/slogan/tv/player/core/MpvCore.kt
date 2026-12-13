@@ -105,7 +105,8 @@ class MpvCore private constructor(context: Context) {
         fun logMessage(prefix: String, level: Int, text: String) {}
     }
 
-    private val listeners = mutableListOf<EventListener>()
+    // native 事件线程 forEach 与主线程 add 并发——必须 COW（评审 F2：CME 会崩进程）
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<EventListener>()
 
     fun addEventListener(listener: EventListener) {
         listeners.add(listener)

@@ -9,13 +9,13 @@ data class PosterRef(
 )
 
 /** 条目 → 海报模型（spec §5.4 封面链第一级：poster.jpg；无则 null 用渐变占位）。 */
-fun entryPoster(entry: LibraryEntry): PosterRef? = when (entry) {
-    is LibraryEntry.Movie ->
-        entry.file.posterRelPath?.let { PosterRef(entry.file.sourceId, it) }
-    is LibraryEntry.Series ->
-        entry.seasons.values.flatten()
-            .firstNotNullOfOrNull { it.file.posterRelPath }
-            ?.let { PosterRef(entry.seasons.values.first().first().file.sourceId, it) }
-    is LibraryEntry.Episode ->
-        entry.file.posterRelPath?.let { PosterRef(entry.file.sourceId, it) }
+fun entryPoster(entry: LibraryEntry): PosterRef? {
+    val filePoster = when (entry) {
+        is LibraryEntry.Movie -> entry.file.posterRelPath?.let { entry.file.sourceId to it }
+        is LibraryEntry.Series ->
+            entry.seasons.values.flatten()
+                .firstNotNullOfOrNull { it.file.posterRelPath?.let { p -> it.file.sourceId to p } }
+        is LibraryEntry.Episode -> entry.file.posterRelPath?.let { entry.file.sourceId to it }
+    }
+    return filePoster?.let { (sourceId, path) -> PosterRef(sourceId, path) }
 }

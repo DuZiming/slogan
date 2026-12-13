@@ -33,7 +33,12 @@ typedef struct {
     jobject global_ref; /* Kotlin MpvCore 实例，事件回调用 */
 } SloganMpv;
 
-/* ---- mpv 事件 → Kotlin 回调 ---- */
+/* ---- mpv 事件 → Kotlin 回调 ----
+ * 局部引用纪律（评审 F1，长片崩溃根因）：AttachCurrentThread 的线程没有
+ * 返回间隙的自动清理，事件路径创建的局部引用会一直累积到 DetachCurrentThread
+ * ——日志洪泛下数分钟打爆 8192 槽 local ref table（abort）。
+ * 对策：event_loop 里每个事件 PushLocalFrame(24)/PopLocalFrame 批量回收
+ * （覆盖 call_kotlin_event 与 dispatch 内的所有直接 JNI 调用）。 */
 static void call_kotlin_event(SloganMpv *s, const char *method, const char *sig, ...) {
     JNIEnv *env;
     int attached = 0;
@@ -52,21 +57,17 @@ static void call_kotlin_event(SloganMpv *s, const char *method, const char *sig,
                 jstring name = (*env)->NewStringUTF(env, va_arg(args, const char*));
                 double val = va_arg(args, double);
                 (*env)->CallVoidMethod(env, s->global_ref, mid, name, val);
-                (*env)->DeleteLocalRef(env, name);
             } else if (strcmp(sig, "(Ljava/lang/String;Z)V") == 0) {
                 jstring name = (*env)->NewStringUTF(env, va_arg(args, const char*));
                 int val = va_arg(args, int);
                 (*env)->CallVoidMethod(env, s->global_ref, mid, name, (jboolean)val);
-                (*env)->DeleteLocalRef(env, name);
             } else if (strcmp(sig, "(Ljava/lang/String;J)V") == 0) {
                 jstring name = (*env)->NewStringUTF(env, va_arg(args, const char*));
                 long val = va_arg(args, long);
                 (*env)->CallVoidMethod(env, s->global_ref, mid, name, (jlong)val);
-                (*env)->DeleteLocalRef(env, name);
             } else if (strcmp(sig, "(Ljava/lang/String;)V") == 0) {
                 jstring name = (*env)->NewStringUTF(env, va_arg(args, const char*));
                 (*env)->CallVoidMethod(env, s->global_ref, mid, name);
-                (*env)->DeleteLocalRef(env, name);
             } else if (strcmp(sig, "(I)V") == 0) {
                 int val = va_arg(args, int);
                 (*env)->CallVoidMethod(env, s->global_ref, mid, (jint)val);
@@ -191,7 +192,13 @@ static void *event_loop(void *arg) {
     while (s->event_running) {
         mpv_event *event = mpv_wait_event(s->mpv, 0.5);
         if (event->event_id == MPV_EVENT_NONE) continue;
-        dispatch_mpv_event(s, env, event);
+        /* 每事件一帧（F1）：dispatch 期间创建的全部局部引用统一回收 */
+        if ((*env)->PushLocalFrame(env, 24) == 0) {
+            dispatch_mpv_event(s, env, event);
+            (*env)->PopLocalFrame(env, NULL);
+        } else {
+            dispatch_mpv_event(s, env, event); /* 帧失败兜底：照常分发 */
+        }
         if (event->event_id == MPV_EVENT_SHUTDOWN) break;
     }
     (*s->jvm)->DetachCurrentThread(s->jvm);

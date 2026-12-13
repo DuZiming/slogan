@@ -84,17 +84,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** 继续观看（TODO: 接播放进度记录；v1 显示最近的） */
     fun recentlyAdded(): List<LibraryEntry> = _snapshot.value?.recentlyAdded(20) ?: emptyList()
 
-    /** 搜索 */
+    /** 搜索（片名/文件名/文件夹路径三路匹配，见 SearchMatch） */
     fun search(query: String): List<LibraryEntry> {
         if (query.isBlank()) return emptyList()
         val entries = _snapshot.value?.entries ?: emptyList()
-        return entries.filter { entry ->
-            when (entry) {
-                is LibraryEntry.Movie -> entry.parsed.title.contains(query, ignoreCase = true)
-                is LibraryEntry.Series -> entry.title.contains(query, ignoreCase = true)
-                is LibraryEntry.Episode -> entry.parsed.title.contains(query, ignoreCase = true)
-            }
-        }
+        return entries.filter { com.slogan.tv.app.ui.search.matchesQuery(it, query) }
     }
 
     /** 根据 ID 查找条目 */

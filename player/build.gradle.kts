@@ -8,6 +8,11 @@ android {
     compileSdk = 36
     ndkVersion = "29.0.14206865"
 
+    buildFeatures {
+        // MpvEngine 用 BuildConfig.DEBUG 门控 verbose 日志（评审 F1）
+        buildConfig = true
+    }
+
     defaultConfig {
         minSdk = 23
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

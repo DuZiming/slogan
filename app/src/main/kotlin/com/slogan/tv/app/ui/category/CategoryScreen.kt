@@ -7,54 +7,50 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.slogan.tv.app.AppViewModel
 import com.slogan.tv.app.ui.components.MediaCard
-import com.slogan.tv.app.ui.components.TvsFocusable
 import com.slogan.tv.app.ui.components.TopNavBar
+import com.slogan.tv.app.ui.home.PlaybackService
+import com.slogan.tv.app.ui.home.entryPoster
+import com.slogan.tv.library.model.LibraryEntry
 import com.slogan.tv.app.ui.theme.SloganGray
 import com.slogan.tv.app.ui.theme.SloganWhite
 
-/** 分类子类别 */
-data class SubCategory(val id: String, val label: String)
-
-/** 分类页数据 */
-data class CategoryData(
-    val title: String,
-    val subCategories: List<SubCategory>,
-    val items: List<CategoryItem>,
-)
-
-data class CategoryItem(val id: String, val title: String, val subtitle: String? = null)
-
-/** 分类页（spec §5.3）：无 Hero；顶部子分类条 + 统一 Tile */
+/** 分类页（spec §5.3）：无 Hero；子分类条 + 统一 Tile；数据来自 AppViewModel（评审 F4）。 */
 @Composable
 fun CategoryScreen(
     title: String,
     onNavigate: (String) -> Unit,
-    onBack: () -> Unit,
+    viewModel: AppViewModel,
+    onEntryClick: (LibraryEntry) -> Unit,
+    emptyHint: String? = null,
 ) {
-    var selectedTab by remember { mutableStateOf(title.lowercase()) }
+    var selectedTab by remember { mutableStateOf(routeFor(title)) }
     var selectedSub by remember { mutableStateOf("all") }
 
-    // TODO: 从 LibraryRepository 获取真实数据
-    val data = remember {
-        CategoryData(
-            title = title,
-            subCategories = listOf(
-                SubCategory("all", "全部"),
-                SubCategory("4k", "4K"),
-                SubCategory("dolby", "杜比"),
-                SubCategory("recent", "最近添加"),
-            ),
-            items = (1..12).map {
-                CategoryItem("item-$it", "影片 $it", "${2020 + it % 5}")
-            },
-        )
+    val all: List<LibraryEntry> = when (title) {
+        "电影" -> viewModel.movies()
+        "剧集" -> viewModel.series()
+        else -> emptyList() // 收藏：v1 无持久化收藏，走空态
     }
+    val items = when (selectedSub) {
+        "4k" -> all.filter { entry ->
+            when (entry) {
+                is LibraryEntry.Movie -> entry.parsed.qualityTokens.any { it.name.contains("4K", true) || it.name.contains("2160", true) }
+                is LibraryEntry.Episode -> entry.parsed.qualityTokens.any { it.name.contains("4K", true) || it.name.contains("2160", true) }
+                else -> false
+            }
+        }
+        else -> all
+    }
+    val posterLoader = PlaybackService.imageLoader(LocalContext.current)
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         Column {
@@ -66,7 +62,6 @@ fun CategoryScreen(
                 },
             )
 
-            // 页面标题
             Text(
                 text = title,
                 color = SloganWhite,
@@ -75,18 +70,36 @@ fun CategoryScreen(
                 modifier = Modifier.padding(horizontal = 48.dp, vertical = 16.dp),
             )
 
-            // 子分类条
+            if (all.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(text = "📂", fontSize = 40.sp)
+                        Text(
+                            text = emptyHint ?: "没有找到媒体文件",
+                            color = SloganGray,
+                            fontSize = 16.sp,
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                    }
+                }
+                return@Column
+            }
+
+            // 子分类条（按库内真实质量 token 提供过滤）
             Row(
                 modifier = Modifier.padding(horizontal = 48.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                data.subCategories.forEach { sub ->
-                    TvsFocusable(
-                        onClick = { selectedSub = sub.id },
+                listOf("all" to "全部", "4k" to "4K").forEach { (id, label) ->
+                    com.slogan.tv.app.ui.components.TvsFocusable(
+                        onClick = { selectedSub = id },
                     ) { isFocused ->
-                        val isSelected = sub.id == selectedSub
+                        val isSelected = id == selectedSub
                         Text(
-                            text = sub.label,
+                            text = label,
                             color = when {
                                 isSelected -> SloganWhite
                                 isFocused -> SloganWhite
@@ -105,7 +118,6 @@ fun CategoryScreen(
                 }
             }
 
-            // 海报网格
             LazyVerticalGrid(
                 columns = GridCells.Fixed(5),
                 contentPadding = PaddingValues(horizontal = 48.dp, vertical = 24.dp),
@@ -113,14 +125,31 @@ fun CategoryScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(data.items) { item ->
+                items(items, key = { com.slogan.tv.app.AppViewModel.entryId(it) }) { entry ->
                     MediaCard(
-                        title = item.title,
-                        subtitle = item.subtitle,
-                        on_click = { onNavigate("detail/${item.id}") },
+                        title = when (entry) {
+                            is LibraryEntry.Movie -> entry.parsed.title
+                            is LibraryEntry.Series -> entry.title
+                            is LibraryEntry.Episode -> entry.parsed.title
+                        },
+                        subtitle = when (entry) {
+                            is LibraryEntry.Movie -> entry.parsed.year?.toString()
+                            is LibraryEntry.Series -> "${entry.seasons.size} 季"
+                            is LibraryEntry.Episode -> entry.parsed.year?.toString()
+                        },
+                        on_click = { onEntryClick(entry) },
+                        poster = entryPoster(entry),
+                        imageLoader = posterLoader,
                     )
                 }
             }
         }
     }
+}
+
+private fun routeFor(title: String): String = when (title) {
+    "电影" -> "movies"
+    "剧集" -> "series"
+    "收藏" -> "favorites"
+    else -> "home"
 }

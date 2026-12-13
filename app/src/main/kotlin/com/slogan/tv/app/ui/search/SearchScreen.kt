@@ -23,6 +23,8 @@ import com.slogan.tv.app.ui.theme.SloganWhite
 @Composable
 fun SearchScreen(
     onNavigate: (String) -> Unit,
+    viewModel: com.slogan.tv.app.AppViewModel,
+    onEntryClick: (com.slogan.tv.library.model.LibraryEntry) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var selectedTab by remember { mutableStateOf("search") }
@@ -121,14 +123,36 @@ fun SearchScreen(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(bottom = 16.dp),
                     )
-                    // TODO: 接 LibraryRepository 搜索
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items((1..6).toList()) { i ->
-                            MediaCard(
-                                title = "结果 $i",
-                                subtitle = "2024",
-                                on_click = { onNavigate("detail/item-$i") },
-                            )
+                    // 实时联想（评审 F3）：query 每变即搜，结果走真实卡片+海报
+                    val results = viewModel.search(query)
+                    val posterLoader = com.slogan.tv.app.ui.home.PlaybackService.imageLoader(
+                        androidx.compose.ui.platform.LocalContext.current
+                    )
+                    if (results.isEmpty()) {
+                        Text(
+                            text = if (query.isEmpty()) "输入关键词开始搜索" else "没有匹配的结果",
+                            color = SloganGray,
+                            fontSize = 14.sp,
+                        )
+                    } else {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(results, key = { com.slogan.tv.app.AppViewModel.entryId(it) }) { entry ->
+                                MediaCard(
+                                    title = when (entry) {
+                                        is com.slogan.tv.library.model.LibraryEntry.Movie -> entry.parsed.title
+                                        is com.slogan.tv.library.model.LibraryEntry.Series -> entry.title
+                                        is com.slogan.tv.library.model.LibraryEntry.Episode -> entry.parsed.title
+                                    },
+                                    subtitle = when (entry) {
+                                        is com.slogan.tv.library.model.LibraryEntry.Movie -> entry.parsed.year?.toString()
+                                        is com.slogan.tv.library.model.LibraryEntry.Series -> "${entry.seasons.size} 季"
+                                        is com.slogan.tv.library.model.LibraryEntry.Episode -> entry.parsed.year?.toString()
+                                    },
+                                    on_click = { onEntryClick(entry) },
+                                    poster = com.slogan.tv.app.ui.home.entryPoster(entry),
+                                    imageLoader = posterLoader,
+                                )
+                            }
                         }
                     }
                 }

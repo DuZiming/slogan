@@ -45,6 +45,19 @@ object PlaybackService {
 }
 
 /**
+ * 海报解码采样（评审 F7：全分辨率 ARGB_8888 在 2GB A55 上会 OOM/掉帧）。
+ * 标准 inSampleSize 规则：2 的幂，保证采样后仍 ≥ 目标（不会放大）。
+ */
+internal fun posterInSampleSize(srcW: Int, srcH: Int, targetW: Int, targetH: Int): Int {
+    if (srcW <= 0 || srcH <= 0 || targetW <= 0 || targetH <= 0) return 1
+    var sample = 1
+    while (srcH / (sample * 2) >= targetH && srcW / (sample * 2) >= targetW) {
+        sample *= 2
+    }
+    return sample
+}
+
+/**
  * PosterRef → SMB 字节流（Coil 2.7 Fetcher）。缓存键取 PosterRef.toString；
  * 读取失败返回 null → Coil 记为失败 → 卡片露出渐变占位。
  * 注：Coil 2.7 的 ImageSource 是 sealed（内存源无法构造 SourceResult），
@@ -60,12 +73,32 @@ class SmbPosterFetcher(
     override suspend fun fetch(): coil.fetch.FetchResult? {
         val bytes = helper.readBytes(ref.relPath)
             ?: return null
-        val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        // 先量边再按目标尺寸采样解码（F7：禁止全分辨率位图进内存）
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val target = options.size.let { size ->
+            // Dimension 可能是 px 或 Undefined（Size(210,315) 兜底与卡片实际 dp 尺寸同量级）
+            if (size.width is coil.size.Dimension.Pixels && size.height is coil.size.Dimension.Pixels) {
+                (size.width as coil.size.Dimension.Pixels).px to (size.height as coil.size.Dimension.Pixels).px
+            } else {
+                210 to 315
+            }
+        }
+        val sample = posterInSampleSize(
+            bounds.outWidth, bounds.outHeight,
+            target.first, target.second,
+        )
+        val opts = android.graphics.BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 // 海报无 alpha，省一半内存
+        }
+        val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             ?: return null
-        Log.d("SmbPoster", "loaded ${bytes.size}B ${ref.relPath} -> ${bmp.width}x${bmp.height}")
+        Log.d("SmbPoster", "loaded ${bytes.size}B ${ref.relPath} -> ${bmp.width}x${bmp.height} (sample=$sample)")
         return coil.fetch.DrawableResult(
             drawable = android.graphics.drawable.BitmapDrawable(options.context.resources, bmp),
-            isSampled = false,
+            isSampled = sample > 1,
             dataSource = coil.decode.DataSource.NETWORK,
         )
     }
