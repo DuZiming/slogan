@@ -24,3 +24,4 @@ local.smb-test.properties
 Thumbs.db
 .DS_Store
 .cxx/
+.coilapi2/
