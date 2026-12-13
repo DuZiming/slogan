@@ -74,6 +74,7 @@ for ABI in arm64-v8a armeabi-v7a; do
     --disable-gpl --disable-nonfree --disable-version3 \
     --enable-pthreads --enable-jni --enable-mediacodec \
     --extra-cflags="-Os -fPIC" \
+    --disable-decoder=h264,hevc,mpeg2video,mpeg4,vp8,vp9,ffvhuff,flv1,h263,h263i,mjpeg,wmv1,wmv2,rv30,rv40,theora,mpeg1video,mpegvideo,prores,dnxhd,dirac,cinepak,msmpeg4v1,msmpeg4v2,msmpeg4v3,indeo3,snow \
     2>&1 | tail -3
   make -j$JOBS 2>&1 | tail -1
   make install 2>&1 | tail -1
