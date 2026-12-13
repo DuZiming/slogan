@@ -30,4 +30,15 @@ class ScanRulesTest {
         assertEquals(false, ScanRules.isVideoFile("poster.jpg"))
         assertEquals(false, ScanRules.isVideoFile("noext"))
     }
+
+    @Test
+    fun `poster filenames case insensitive`() {
+        assertEquals(true, ScanRules.isPosterFile("poster.jpg"))
+        assertEquals(true, ScanRules.isPosterFile("Poster.PNG"))
+        assertEquals(true, ScanRules.isPosterFile("folder.jpg"))
+        assertEquals(true, ScanRules.isPosterFile("FOLDER.png"))
+        assertEquals(false, ScanRules.isPosterFile("cover.jpg"))
+        assertEquals(false, ScanRules.isPosterFile("poster.gif"))
+        assertEquals(false, ScanRules.isPosterFile("posterjpg"))
+    }
 }

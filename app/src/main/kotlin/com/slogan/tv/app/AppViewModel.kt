@@ -1,6 +1,7 @@
 package com.slogan.tv.app
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.slogan.tv.library.model.LibraryEntry
@@ -58,8 +59,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     when (update) {
                         is ScanUpdate.Progress ->
                             _status.value = "扫描中... ${update.found} 个文件"
-                        is ScanUpdate.ErrorHint ->
+                        is ScanUpdate.ErrorHint -> {
+                            Log.w("SloganScan", "path=${update.path} error=${update.message}")
                             _status.value = "警告: ${update.message}"
+                        }
                     }
                 }
                 _snapshot.value = snap

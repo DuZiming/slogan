@@ -36,6 +36,23 @@ class LocalMediaSourceTest {
     }
 
     @Test
+    fun `poster attached from own dir or one level up`() = runBlocking {
+        tmp.newFolder("Movies", "Dune")
+        tmp.newFolder("Movies", "Series", "S01")
+        mediaFile("Movies/Dune/dune.mkv")
+        tmp.newFile("Movies/Dune/poster.jpg").writeBytes(byteArrayOf(1))
+        mediaFile("Movies/Series/S01/e01.mkv")
+        tmp.newFile("Movies/Series/poster.png").writeBytes(byteArrayOf(1))
+
+        val r = LocalMediaSource("local", "Local", tmp.root).scan()
+
+        val dune = r.files.first { it.name == "dune.mkv" }
+        assertEquals("Movies/Dune/poster.jpg", dune.posterRelPath)
+        val e01 = r.files.first { it.name == "e01.mkv" }
+        assertEquals("Movies/Series/poster.png", e01.posterRelPath)
+    }
+
+    @Test
     fun `skips hidden and bdmv internals`() = runBlocking {
         tmp.newFolder(".hidden")
         tmp.newFile(".hidden/x.mkv")

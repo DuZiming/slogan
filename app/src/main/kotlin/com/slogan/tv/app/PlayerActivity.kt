@@ -75,7 +75,9 @@ class PlayerActivity : ComponentActivity() {
             },
         )
 
-        smbHelper = SmbPlaybackHelper("192.168.1.188", "电影", "admin", "passwd")
+        // 共享单例 helper：封面读取与播放共用一条 SMB 链路（NAS 拒绝并发第二条
+        // tree connect，A55 实证）；生命周期随进程，不由本 Activity 关闭
+        smbHelper = com.slogan.tv.app.ui.home.PlaybackService.helper
         session = PlaybackSession(
             bgDispatcher = Dispatchers.IO,
             createEngine = { MpvEngine(this).asEngineHandle() },
@@ -186,7 +188,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         session.close()
-        smbHelper.stop()
+        // smbHelper 为进程级共享（PlaybackService），此处不 stop
         super.onDestroy()
     }
 

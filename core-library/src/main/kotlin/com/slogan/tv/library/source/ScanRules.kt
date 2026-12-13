@@ -26,4 +26,12 @@ object ScanRules {
         val ext = name.substringAfterLast('.', "").lowercase()
         return ext in FilenameParser.VIDEO_EXTENSIONS
     }
+
+    /** 封面图文件名（spec §5.4 封面链第一级）：poster/folder + jpg/png，大小写不敏感。 */
+    fun isPosterFile(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower in POSTER_FILENAMES
+    }
+
+    private val POSTER_FILENAMES = setOf("poster.jpg", "poster.png", "folder.jpg", "folder.png")
 }

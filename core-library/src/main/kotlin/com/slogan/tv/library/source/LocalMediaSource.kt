@@ -30,6 +30,8 @@ class LocalMediaSource(
                 return@withContext ScanResult(files, bdmvDirs, skipped)
             }
 
+            // dir(absolutePath) -> 封面相对路径（与 SmbMediaSource 同规则：本级或父级一级）
+            val posters = mutableMapOf<String, String>()
             root.walkTopDown()
                 .onEnter { dir ->
                     when {
@@ -51,7 +53,13 @@ class LocalMediaSource(
                             skipped++
                             false
                         }
-                        else -> true
+                        else -> {
+                            // onEnter 先于目录内任何文件：本级海报在此登记，
+                            // 保证同目录视频（无论列表顺序）都能取到
+                            dir.listFiles()?.firstOrNull { it.isFile && ScanRules.isPosterFile(it.name) }
+                                ?.let { posters[dir.absolutePath] = rel(it) }
+                            true
+                        }
                     }
                 }
                 .forEach { f ->
@@ -63,6 +71,11 @@ class LocalMediaSource(
                             if (f.length() == 0L) {
                                 skipped++ // 白名单扩展但 0 字节：残缺下载，跳过
                             } else {
+                                val videoDir = f.parentFile
+                                // 剧集根布局：父目录海报继承一级，但不越过源根（根海报会刷满全库）
+                                val inherited = videoDir?.parentFile
+                                    ?.takeIf { it != root }
+                                    ?.let { posters[it.absolutePath] }
                                 files += MediaFile(
                                     sourceId = id,
                                     path = f.absolutePath,
@@ -70,6 +83,7 @@ class LocalMediaSource(
                                     sizeBytes = f.length(),
                                     lastModifiedEpochMs = f.lastModified(),
                                     relativePath = rel(f),
+                                    posterRelPath = posters[videoDir.absolutePath] ?: inherited,
                                 )
                             }
                         }
@@ -85,7 +99,10 @@ class LocalMediaSource(
             ScanResult(files = files, bdmvDirs = bdmvDirs, skippedCount = skipped)
         }
 
-    private fun rel(f: File): String = root.relativeToOrSelf(f).invariantSeparatorsPath
+    /** f 相对源根的路径。注意参数方向：relativeToOrSelf(base) 的 receiver 是目标、
+     *  参数是基准——此前写成 root.relativeToOrSelf(f)（方向反了，产出 "../../.."，
+     *  由海报链测试暴露的存量 bug）。 */
+    private fun rel(f: File): String = f.relativeToOrSelf(root).invariantSeparatorsPath
 
     private companion object {
         const val PROGRESS_EVERY = 100

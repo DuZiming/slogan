@@ -91,4 +91,29 @@ class SmbMediaSourceTest {
         assertEquals(true, r.files.isEmpty())
         org.junit.Assert.assertNotNull(r.fatalError)
     }
+
+    @Test
+    fun `video carries own dir poster and inherits series root poster one level`() = runBlocking<Unit> {
+        // Movies 加 poster.jpg：沙丘(同目录) 直取；第2季/三体(无海报) 从父目录 Movies 继承
+        val t = tree().toMutableMap()
+        t["media/Movies"] = t["media/Movies"]!! + SmbEntry("poster.jpg", false, 5L, 20L)
+        val r = source(FakeSmbFileClient(t)).scan()
+
+        val dune = r.files.first { it.name.contains("沙丘") }
+        assertEquals("media/Movies/poster.jpg", dune.posterRelPath)
+
+        val s02e05 = r.files.first { it.name.contains("三体") }
+        assertEquals("media/Movies/poster.jpg", s02e05.posterRelPath)
+    }
+
+    @Test
+    fun `share root poster does not leak into subdirectories`() = runBlocking<Unit> {
+        // fixture 里 media(shareRoot) 自带 poster.jpg + Movies 无海报：
+        // 沙丘在 Movies 下，父目录即 shareRoot → 不得继承根海报
+        val r = source(FakeSmbFileClient(tree())).scan()
+
+        val dune = r.files.first { it.name.contains("沙丘") }
+        assertEquals(null, dune.posterRelPath)
+    }
+
 }

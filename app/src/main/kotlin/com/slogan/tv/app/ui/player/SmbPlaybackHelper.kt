@@ -110,6 +110,16 @@ class SmbPlaybackHelper(
         return disk
     }
 
+    /** 读整个 SMB 文件为字节（封面图用；复用共享链路，失败返回 null 走渐变占位）。 */
+    suspend fun readBytes(libraryPath: String): ByteArray? = withContext(Dispatchers.IO) {
+        runCatching {
+            val inSharePath = libraryPath.removePrefix("$share/")
+            val file = openFile(inSharePath)
+            val size = file.fileInformation.standardInformation?.endOfFile ?: 0L
+            com.slogan.tv.library.stream.SmbFileInputStream(file, 0L, size).use { it.readBytes() }
+        }.getOrNull()
+    }
+
     fun stop() {
         server?.stop()
         server = null

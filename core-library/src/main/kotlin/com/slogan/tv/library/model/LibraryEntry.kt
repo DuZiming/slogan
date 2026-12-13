@@ -11,6 +11,8 @@ data class MediaFile(
     val lastModifiedEpochMs: Long,
     /** 相对源根目录的路径（'/' 分隔），供归组器在文件名解析失败时用文件夹名救标题。 */
     val relativePath: String? = null,
+    /** 同目录（或父目录，剧集根布局）的封面图相对路径；无则为 null（UI 用渐变占位）。 */
+    val posterRelPath: String? = null,
 )
 
 /** 媒体库条目：电影平铺；剧集归组为 Series，Episode 嵌在 seasons 内。 */

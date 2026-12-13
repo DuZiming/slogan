@@ -45,6 +45,8 @@ class SmbMediaSource(
             try {
                 val pending = ArrayDeque<String>()
                 pending.addLast(shareRoot)
+                // dir -> 封面相对路径（封面链第一级：poster/folder.jpg|png）
+                val posters = mutableMapOf<String, String>()
                 while (pending.isNotEmpty() && fatalError == null) {
                     coroutineContext.ensureActive()
                     val dir = pending.removeLast()
@@ -62,6 +64,13 @@ class SmbMediaSource(
                         if (dir == shareRoot) fatalError = msg
                         continue
                     }
+                    // 先记本目录海报（父目录先于子目录处理，继承时父级已登记）
+                    entries.firstOrNull { !it.isDirectory && ScanRules.isPosterFile(it.name) }
+                        ?.let { posters[dir] = if (dir.isEmpty()) it.name else "$dir/${it.name}" }
+                    val parentPoster = dir.takeIf { it.isNotEmpty() && it != shareRoot }
+                        ?.substringBeforeLast('/', "")
+                        ?.takeIf { it.isNotEmpty() && it != shareRoot }
+                        ?.let { posters[it] }
                     for (entry in entries) {
                         val childPath = if (dir.isEmpty()) entry.name else "$dir/${entry.name}"
                         if (!entry.isDirectory) scanned++ // 与 Local 扫描器口径一致：只计文件
@@ -89,6 +98,7 @@ class SmbMediaSource(
                                 sizeBytes = entry.sizeBytes,
                                 lastModifiedEpochMs = entry.lastModifiedEpochMs,
                                 relativePath = childPath,
+                                posterRelPath = posters[dir] ?: parentPoster,
                             )
                             // 非白名单扩展：静默忽略
                         }

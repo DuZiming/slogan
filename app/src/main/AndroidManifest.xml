@@ -24,10 +24,11 @@
         </activity>
 
         <!-- 全屏播放页（经典 View 层级：Compose AndroidView 内 SurfaceView 在
-             A55/API28 黑屏，见 PlayerActivity 注释） -->
+             A55/API28 黑屏，见 PlayerActivity 注释）。非导出：应用内导航唤起；
+             adb 调试仍可用 shell 显式 intent 启动 -->
         <activity
             android:name=".PlayerActivity"
-            android:exported="true" />
+            android:exported="false" />
     </application>
 
 </manifest>

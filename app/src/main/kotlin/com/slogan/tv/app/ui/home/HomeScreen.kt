@@ -9,6 +9,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +74,7 @@ fun HomeScreen(
             }
         } else {
             // 有数据：显示海报墙
+            val posterLoader = PlaybackService.imageLoader(LocalContext.current)
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 48.dp),
@@ -185,6 +187,8 @@ fun HomeScreen(
                                     is LibraryEntry.Episode -> entry.parsed.year?.toString()
                                 }
                             },
+                            itemPoster = { entry -> entryPoster(entry) },
+                            imageLoader = posterLoader,
                             onItemClick = onEntryClick,
                         )
                     }
@@ -199,6 +203,8 @@ fun HomeScreen(
                             items = movies,
                             itemTitle = { it.parsed.title },
                             itemSubtitle = { it.parsed.year?.toString() },
+                            itemPoster = { entryPoster(it) },
+                            imageLoader = posterLoader,
                             onItemClick = onEntryClick,
                         )
                     }
@@ -213,6 +219,8 @@ fun HomeScreen(
                             items = series,
                             itemTitle = { it.title },
                             itemSubtitle = { "${it.seasons.size} 季" },
+                            itemPoster = { entryPoster(it) },
+                            imageLoader = posterLoader,
                             onItemClick = onEntryClick,
                         )
                     }

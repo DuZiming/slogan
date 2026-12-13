@@ -24,6 +24,8 @@ fun <T> MediaRow(
     itemSubtitle: (T) -> String? = { null },
     onItemClick: (T) -> Unit,
     modifier: Modifier = Modifier,
+    itemPoster: (T) -> Any? = { null },
+    imageLoader: coil.ImageLoader? = null,
 ) {
     androidx.compose.foundation.layout.Column(modifier = modifier.padding(top = 24.dp)) {
         Text(
@@ -42,6 +44,8 @@ fun <T> MediaRow(
                     title = itemTitle(item),
                     subtitle = itemSubtitle(item),
                     on_click = { onItemClick(item) },
+                    poster = itemPoster(item),
+                    imageLoader = imageLoader,
                 )
             }
         }

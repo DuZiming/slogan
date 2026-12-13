@@ -24,6 +24,7 @@ import com.slogan.tv.app.ui.theme.SloganWhite
 
 /**
  * 海报卡片（spec §5.2）：2:3 比例、选中放大+上浮+红色边框发光、未选中缩小退后。
+ * poster 为 Coil 模型（PosterRef）；加载前/失败显示渐变占位（封面链第一级）。
  */
 @Composable
 fun MediaCard(
@@ -31,6 +32,8 @@ fun MediaCard(
     subtitle: String? = null,
     on_click: () -> Unit,
     modifier: Modifier = Modifier,
+    poster: Any? = null,
+    imageLoader: coil.ImageLoader? = null,
 ) {
     TvsFocusable(
         onClick = on_click,
@@ -59,6 +62,16 @@ fun MediaCard(
                     shape = RoundedCornerShape(8.dp),
                 ),
         ) {
+            // 封面：成功则铺满卡片；加载中/失败不渲染 → 渐变占位露出
+            if (poster != null && imageLoader != null) {
+                coil.compose.AsyncImage(
+                    model = poster,
+                    contentDescription = title,
+                    imageLoader = imageLoader,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
